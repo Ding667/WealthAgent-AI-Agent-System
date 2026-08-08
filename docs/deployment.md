@@ -18,7 +18,7 @@
 
 ```bash
 # 1. 克隆项目
-git clone https://github.com/<your-username>/WealthAgent.git
+git clone https://github.com/Ding667/WealthAgent-AI-Agent-System.git
 cd WealthAgent
 
 # 2. 配置环境变量
