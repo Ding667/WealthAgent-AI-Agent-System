@@ -1,0 +1,111 @@
+# ============================================================
+# WealthAgent Prometheus 告警规则
+# ============================================================
+groups:
+  - name: wealthagent_alerts
+    interval: 30s
+    rules:
+      # ---- LLM 失败率告警 ----
+      - alert: HighLLMFailureRate
+        expr: |
+          (
+            rate(wealth_llm_requests_total{status="error"}[5m])
+            /
+            rate(wealth_llm_requests_total[5m])
+          ) > 0.10
+        for: 2m
+        labels:
+          severity: warning
+          category: llm
+        annotations:
+          summary: "LLM API 调用失败率超过 10%"
+          description: "近5分钟 LLM 调用失败率 {{ $value | humanizePercentage }}，请检查 DeepSeek API 连通性"
+
+      # ---- Tool 失败率告警 ----
+      - alert: HighToolFailureRate
+        expr: |
+          (
+            rate(wealth_tool_calls_total{status="error"}[5m])
+            /
+            rate(wealth_tool_calls_total[5m])
+          ) > 0.20
+        for: 2m
+        labels:
+          severity: warning
+          category: tool
+        annotations:
+          summary: "工具调用失败率超过 20%"
+          description: "近5分钟工具调用失败率 {{ $value | humanizePercentage }}，tool={{ $labels.tool }}"
+
+      # ---- RAG 空结果率告警 ----
+      - alert: HighRAGEmptyRate
+        expr: |
+          (
+            rate(wealth_rag_queries_total{has_results="false"}[5m])
+            /
+            rate(wealth_rag_queries_total[5m])
+          ) > 0.50
+        for: 5m
+        labels:
+          severity: info
+          category: rag
+        annotations:
+          summary: "RAG 检索空结果率超过 50%"
+          description: "近5分钟 RAG 空结果率 {{ $value | humanizePercentage }}，请检查知识库数据"
+
+      # ---- Reflection 不通过率告警 ----
+      - alert: HighReflectionRejectionRate
+        expr: |
+          (
+            rate(wealth_reflection_total{approved="false"}[10m])
+            /
+            rate(wealth_reflection_total[10m])
+          ) > 0.30
+        for: 5m
+        labels:
+          severity: warning
+          category: quality
+        annotations:
+          summary: "Reflection 不通过率超过 30%"
+          description: "近10分钟自评不通过率 {{ $value | humanizePercentage }}，回答质量可能下降"
+
+      # ---- Agent 成功率低告警 ----
+      - alert: LowAgentSuccessRate
+        expr: |
+          (
+            rate(wealth_agent_traces_total{status="failed"}[10m])
+            /
+            rate(wealth_agent_traces_total[10m])
+          ) > 0.15
+        for: 5m
+        labels:
+          severity: critical
+          category: agent
+        annotations:
+          summary: "Agent 执行失败率超过 15%"
+          description: "近10分钟 Agent 失败率 {{ $value | humanizePercentage }}, mode={{ $labels.mode }}"
+
+      # ---- 服务无响应告警 ----
+      - alert: ServiceDown
+        expr: up{job="wealthagent"} == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "WealthAgent 服务无响应"
+          description: "{{ $labels.instance }} 已停止响应超过 1 分钟"
+
+      # ---- 高延迟告警 ----
+      - alert: HighLatency
+        expr: |
+          histogram_quantile(0.95,
+            rate(wealth_request_duration_seconds_bucket[5m])
+          ) > 5
+        for: 5m
+        labels:
+          severity: warning
+          category: performance
+        annotations:
+          summary: "P95 请求延迟超过 5 秒"
+          description: "近5分钟 P95 延迟 {{ $value }}s, path={{ $labels.path }}"

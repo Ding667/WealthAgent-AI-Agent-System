@@ -1,0 +1,84 @@
+# ============================================================
+# WealthAgent .gitignore
+# ============================================================
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+*.egg
+.pytest_cache/
+
+# Environment (sensitive — MUST NOT be committed)
+.env
+.env.local
+.env.production
+*.env
+# Template files (safe to commit)
+!.env.example
+!.env.production.example
+!backend/.env.example
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Logs
+*.log
+logs/
+nginx/logs/
+backend/logs/
+
+# Docker (ignore local volumes, keep compose)
+pgdata/
+redisdata/
+hf_cache/
+prometheus_data/
+grafana_data/
+
+# HuggingFace cache
+.cache/
+*.safetensors
+*.bin
+
+# Node
+node_modules/
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+dist/
+
+# Build artifacts
+*.pyc
+*.pyo
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Generated reports
+*-report/
+productization-report/
+agent-upgrade-report/
+rag-optimization-report/
+knowledge-rag-report/
+
+# Trae
+.trae-html-share-packages/
+
+# Backup files
+*.bak
+*.backup
+*.tmp

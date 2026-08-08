@@ -1,0 +1,215 @@
+# ============================================================
+# WealthAgent CI - 持续集成
+#
+# 触发: 所有分支 push + PR → main
+# 流程: push → backend test → frontend build → docker build
+# ============================================================
+name: CI
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYTHON_VERSION: "3.12"
+  NODE_VERSION: "20"
+
+jobs:
+  # ==================================================================
+  # Job 1: Backend 语法 + 导入检查
+  # ==================================================================
+  backend-syntax:
+    name: "Backend Syntax Check"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install celery[redis]==5.4.0
+
+      - name: Syntax check (all .py files)
+        run: |
+          echo "=== Syntax check ==="
+          find app -name "*.py" -print0 | xargs -0 python -m py_compile
+          echo "PASS: all .py files compile OK"
+
+      - name: Import check (key modules)
+        run: |
+          echo "=== Import check ==="
+          python -c "
+          # 核心模块
+          from app.core.config import settings; print('config: OK')
+          from app.core.logger import get_logger; print('logger: OK')
+          from app.core.security import get_current_user; print('security: OK')
+          # 数据库
+          from app.db.database import engine; print('database: OK')
+          from app.db.models import Base; print('models: OK')
+          # 服务层
+          from app.services.trace_service import create_trace; print('trace_service: OK')
+          from app.services.rag_service import build_context; print('rag_service: OK')
+          from app.services.prompt_service import get_active_prompt; print('prompt_service: OK')
+          from app.services.security_service import check_tool_permission; print('security_service: OK')
+          print('ALL IMPORTS PASSED')
+          "
+
+  # ==================================================================
+  # Job 2: Frontend 构建
+  # ==================================================================
+  frontend-build:
+    name: "Frontend Build"
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint (ESLint if configured)
+        run: |
+          if grep -q '"lint"' package.json 2>/dev/null; then
+            npm run lint
+          else
+            echo "lint script not found, skip"
+          fi
+
+      - name: Build
+        run: npm run build
+
+      - name: Verify build output
+        run: |
+          if [ -d dist ]; then
+            echo "Build OK: $(du -sh dist | cut -f1)"
+          else
+            echo "ERROR: dist/ directory not found"
+            exit 1
+          fi
+
+  # ==================================================================
+  # Job 3: Docker 构建检查
+  # ==================================================================
+  docker-build:
+    name: "Docker Build Check"
+    runs-on: ubuntu-latest
+    needs: [backend-syntax]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build backend image (dry run)
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: false
+          load: false
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Build summary
+        run: |
+          echo "Docker build check PASSED"
+          echo "Image: wealthagent-backend:latest"
+
+  # ==================================================================
+  # Job 4: Docker 镜像安全扫描 (Trivy)
+  # ==================================================================
+  docker-scan:
+    name: "Docker Image Scan"
+    runs-on: ubuntu-latest
+    needs: [docker-build]
+    permissions:
+      security-events: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and export image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: false
+          load: true
+          tags: wealthagent-backend:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: wealthagent-backend:ci
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          exit-code: 0  # 不阻断构建，仅报告
+
+      - name: Upload Trivy results to GitHub Security
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy
+
+  # ==================================================================
+  # CI 汇总
+  # ==================================================================
+  ci-summary:
+    name: "CI Summary"
+    runs-on: ubuntu-latest
+    needs: [backend-syntax, frontend-build, docker-build, docker-scan]
+    if: always()
+    steps:
+      - name: Check results
+        run: |
+          echo "=== CI Pipeline Summary ==="
+          echo "backend-syntax:  ${{ needs.backend-syntax.result }}"
+          echo "frontend-build:  ${{ needs.frontend-build.result }}"
+          echo "docker-build:    ${{ needs.docker-build.result }}"
+          echo "docker-scan:     ${{ needs.docker-scan.result }}"
+
+          if [[ "${{ needs.backend-syntax.result }}" == "success" ]] && \
+             [[ "${{ needs.frontend-build.result }}" == "success" ]] && \
+             [[ "${{ needs.docker-build.result }}" == "success" ]]; then
+            echo "ALL CHECKS PASSED"
+          else
+            echo "SOME CHECKS FAILED"
+            exit 1
+          fi

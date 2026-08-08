@@ -1,0 +1,46 @@
+# ============================================================
+# WealthAgent Prometheus 配置
+# ============================================================
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+  scrape_timeout: 10s
+
+# Alertmanager (可选，暂不启用)
+# alerting:
+#   alertmanagers:
+#     - static_configs:
+#         - targets: []
+
+# 规则文件 (告警规则)
+rule_files:
+  - "alerts.yml"
+
+# 抓取配置
+scrape_configs:
+  - job_name: "wealthagent"
+    metrics_path: "/metrics"
+    scheme: "http"
+    static_configs:
+      - targets:
+          - "backend:8000"
+        labels:
+          app: "wealthagent"
+          env: "production"
+    # 如需要认证
+    # basic_auth:
+    #   username: "metrics"
+    #   password: "your-password"
+    # 或
+    # params:
+    #   token: ["your-metrics-token"]
+    metric_relabel_configs:
+      # 只保留 wealth_ 前缀的指标
+      - source_labels: [__name__]
+        regex: "wealth_.*"
+        action: keep
+
+  - job_name: "prometheus"
+    static_configs:
+      - targets:
+          - "localhost:9090"

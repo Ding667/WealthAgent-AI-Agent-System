@@ -1,0 +1,257 @@
+# ============================================================
+# WealthAgent 生产部署配置
+# 启动: docker compose --env-file .env up -d
+# 查看: docker compose ps
+# 日志: docker compose logs -f backend
+# 重建(含删除旧卷): docker compose down -v && docker compose --env-file .env up -d --build
+# ============================================================
+
+services:
+  # ---- PostgreSQL 数据库 ----
+  postgres:
+    image: postgres:16-alpine
+    container_name: wealth_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${DB_USER:-wealth}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-wealth_prod_pwd}
+      POSTGRES_DB: ${DB_NAME:-wealth_agent}
+    ports:
+      - "${DB_EXPOSE:-5432}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./backend/migrations:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-wealth} -d ${DB_NAME:-wealth_agent}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - wealth_net
+
+  # ---- Redis (Celery broker + 缓存) ----
+  redis:
+    image: redis:7-alpine
+    container_name: wealth_redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "${REDIS_EXPOSE:-6379}:6379"
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - wealth_net
+
+  # ---- Backend API ----
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: wealthagent-backend:latest
+    container_name: wealth_backend
+    ports:
+    - "${BACKEND_PORT:-8000}:8000"
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      SERVICE: backend
+      APP_PORT: "8000"
+      APP_WORKERS: "${APP_WORKERS:-4}"
+      # 数据库
+      DATABASE_URL: postgresql+psycopg://${DB_USER:-wealth}:${DB_PASSWORD:-wealth_prod_pwd}@postgres:5432/${DB_NAME:-wealth_agent}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      # Redis
+      REDIS_URL: redis://redis:6379/0
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      # DeepSeek
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-sk-placeholder}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-chat}
+      # JWT
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change_me_in_production}
+      JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
+      JWT_EXPIRE_MINUTES: "${JWT_EXPIRE_MINUTES:-60}"
+      # CORS
+      CORS_ORIGINS: '["${DOMAIN:-http://localhost}"]'
+      # Embedding
+      HF_HOME: /app/.cache/huggingface
+      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
+      # 日志
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - hf_cache:/app/.cache/huggingface
+      - ./knowledge_base:/app/knowledge_base:ro
+      - backend_logs:/app/logs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    networks:
+      - wealth_net
+
+  # ---- Celery Worker ----
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    image: wealthagent-backend:latest
+    container_name: wealth_worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.tasks.celery_app inspect ping 2>/dev/null"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    environment:
+      SERVICE: worker
+      # 数据库
+      DATABASE_URL: postgresql+psycopg://${DB_USER:-wealth}:${DB_PASSWORD:-wealth_prod_pwd}@postgres:5432/${DB_NAME:-wealth_agent}
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      # Redis
+      REDIS_URL: redis://redis:6379/0
+      REDIS_HOST: redis
+      REDIS_PORT: "6379"
+      # Celery
+      CELERY_CONCURRENCY: "${CELERY_CONCURRENCY:-4}"
+      CELERY_QUEUES: "${CELERY_QUEUES:-default,high}"
+      # DeepSeek
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-sk-placeholder}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      # Log
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    volumes:
+      - hf_cache:/app/.cache/huggingface
+      - backend_logs:/app/logs
+    networks:
+      - wealth_net
+
+  # ---- Vue3 前端（Vite 开发服务器）----
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: wealthagent-frontend:latest
+    container_name: wealth_frontend
+    restart: unless-stopped
+    depends_on:
+      - backend
+    environment:
+      VITE_API_TARGET: http://backend:8000
+    ports:
+      - "${FRONTEND_PORT:-5173}:5173"
+    healthcheck:
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:5173',function(r){process.exit(r.statusCode===200?0:1)})"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - wealth_net
+
+  # ---- Nginx 反向代理 ----
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: wealth_nginx
+    restart: unless-stopped
+    ports:
+      - "${NGINX_PORT:-80}:80"
+      - "${NGINX_SSL_PORT:-443}:443"
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./nginx/logs:/var/log/nginx
+    depends_on:
+      - backend
+      - frontend
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - wealth_net
+
+  # ---- Prometheus 指标采集 ----
+  prometheus:
+    image: prom/prometheus:v3.0.0
+    container_name: wealth_prometheus
+    restart: unless-stopped
+    command:
+      - '--config.file=/etc/prometheus/prometheus.yml'
+      - '--storage.tsdb.path=/prometheus'
+      - '--storage.tsdb.retention.time=15d'
+      - '--web.console.libraries=/usr/share/prometheus/console_libraries'
+      - '--web.console.templates=/usr/share/prometheus/consoles'
+      - '--web.enable-lifecycle'
+    ports:
+      - "${PROMETHEUS_PORT:-9090}:9090"
+    volumes:
+      - ./backend/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./backend/prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - backend
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:9090/-/healthy"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - wealth_net
+
+  # ---- Grafana 可视化 ----
+  grafana:
+    image: grafana/grafana:11.3.0
+    container_name: wealth_grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_USER:-admin}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_PASSWORD:-admin}
+      GF_INSTALL_PLUGINS: ""
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+    ports:
+      - "${GRAFANA_PORT:-3000}:3000"
+    volumes:
+      - ./backend/grafana/datasources/prometheus.yaml:/etc/grafana/provisioning/datasources/prometheus.yaml:ro
+      - ./backend/grafana/dashboards/wealthagent.json:/etc/grafana/provisioning/dashboards/wealthagent.json:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    networks:
+      - wealth_net
+
+volumes:
+  pgdata:
+  redisdata:
+  hf_cache:
+  prometheus_data:
+  grafana_data:
+  backend_logs:
+
+networks:
+  wealth_net:
+    driver: bridge

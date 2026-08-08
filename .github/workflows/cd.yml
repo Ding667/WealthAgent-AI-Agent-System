@@ -1,0 +1,172 @@
+# ============================================================
+# WealthAgent CD - 持续部署
+#
+# 触发: push to main (含 tag) 或 手动触发
+# 流程: docker build → push GHCR → deploy
+#
+# 所需 Secrets (GitHub Settings → Secrets and variables → Actions):
+#   DEPLOY_HOST       - 部署服务器 IP
+#   DEPLOY_USER       - SSH 登录用户名
+#   DEPLOY_SSH_KEY    - SSH 私钥
+#   DEPLOY_PATH       - 部署目标路径（如 /opt/wealthagent）
+#   DEEPSEEK_API_KEY  - (可选) 注入到容器环境变量
+# ============================================================
+name: CD
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      skip-deploy:
+        description: "跳过部署，仅构建推送镜像"
+        type: boolean
+        default: false
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYTHON_VERSION: "3.12"
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}-backend
+
+jobs:
+  # ==================================================================
+  # Job 1: 构建 Docker 镜像 + 推送到 GHCR
+  # ==================================================================
+  build-and-push:
+    name: "Build & Push Docker Image"
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image-tag: ${{ steps.meta.outputs.tags }}
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata (tags, labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,prefix=,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push backend image
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Image summary
+        run: |
+          echo "=== Image Pushed ==="
+          echo "${{ steps.meta.outputs.tags }}"
+          echo "Digest: ${{ steps.build.outputs.digest }}"
+
+  # ==================================================================
+  # Job 2: 镜像安全扫描 (Trivy)
+  # ==================================================================
+  image-scan:
+    name: "Image Security Scan"
+    runs-on: ubuntu-latest
+    needs: [build-and-push]
+    permissions:
+      security-events: write
+    steps:
+      - name: Run Trivy on published image
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${{ github.sha }}
+          format: sarif
+          output: trivy-results.sarif
+          severity: CRITICAL,HIGH
+          exit-code: 0
+
+      - name: Upload scan results
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: trivy-results.sarif
+          category: trivy-cd
+
+  # ==================================================================
+  # Job 3: 部署到服务器
+  # ==================================================================
+  deploy:
+    name: "Deploy to Server"
+    runs-on: ubuntu-latest
+    needs: [build-and-push, image-scan]
+    if: |
+      needs.build-and-push.result == 'success' &&
+      github.event.inputs.skip-deploy != 'true'
+    environment:
+      name: production
+      url: https://${{ secrets.DEPLOY_HOST }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup SSH
+        uses: webfactory/ssh-agent@v0.9.0
+        with:
+          ssh-private-key: ${{ secrets.DEPLOY_SSH_KEY }}
+
+      - name: Deploy via SSH
+        run: |
+          # 使用 latest tag（main 分支）或 short SHA
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          IMAGE="${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${SHORT_SHA}"
+          echo "=== Deploying image: $IMAGE ==="
+
+          ssh -o StrictHostKeyChecking=accept-new ${{ secrets.DEPLOY_USER }}@${{ secrets.DEPLOY_HOST }} << 'ENDSSH'
+            set -e
+            cd ${{ secrets.DEPLOY_PATH }}
+
+            echo "[deploy] pulling new images..."
+            docker compose pull backend worker || true
+
+            echo "[deploy] restarting services..."
+            docker compose up -d --no-deps backend worker
+
+            echo "[deploy] waiting for healthcheck..."
+            sleep 10
+            docker compose ps
+
+            echo "[deploy] cleaning up old images..."
+            docker image prune -f
+
+            echo "[deploy] DONE"
+          ENDSSH
+
+      - name: Deploy summary
+        run: |
+          echo "=== Deploy Complete ==="
+          SHORT_SHA=$(echo "${{ github.sha }}" | cut -c1-7)
+          echo "Image: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:${SHORT_SHA}"
+          echo "Server: ${{ secrets.DEPLOY_HOST }}"
