@@ -2,7 +2,8 @@
 
 用法:
     from app.services.tools import tool_manager, TOOL_REGISTRY, TOOL_DEFINITIONS
-    tool_manager.execute("get_fund_info", fund_name="新能源基金")
+    from app.services.tools.execution_kernel import tool_execution_kernel
+    tool_execution_kernel.execute("get_fund_info", {"fund_name": "新能源基金"})
 """
 from app.core.logger import get_logger
 
@@ -86,6 +87,7 @@ from app.services.tools.risk_tool import RiskTool
 from app.services.tools.knowledge_tool import KnowledgeTool
 from app.services.tools.risk_analysis_tool import RiskAnalysisTool
 from app.services.tools.portfolio_analysis_tool import PortfolioAnalysisTool
+from app.services.tools.financial_data_tool import FinancialDataTool
 
 tool_manager.register(FundTool())
 tool_manager.register(CalculatorTool())
@@ -93,6 +95,7 @@ tool_manager.register(RiskTool())
 tool_manager.register(KnowledgeTool())
 tool_manager.register(RiskAnalysisTool())
 tool_manager.register(PortfolioAnalysisTool())
+tool_manager.register(FinancialDataTool())
 
 # ---- 向后兼容导出 ----
 TOOL_REGISTRY = tool_manager.get_registry()

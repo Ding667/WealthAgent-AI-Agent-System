@@ -6,13 +6,12 @@
 import json
 import re
 
-import requests
-
 from app.core.config import settings
 from app.core.logger import get_logger
 from app.db.database import SessionLocal
 from app.db.models import BenchmarkCase, BenchmarkResult
 from app.services.prompt_service import DEFAULT_PROMPTS, get_active_prompt
+from app.services.deepseek import chat_completion
 
 logger = get_logger(__name__)
 
@@ -195,24 +194,8 @@ def _evaluate_with_deepseek(case: dict, answer: str) -> dict:
         {"role": "user", "content": user_message},
     ]
 
-    payload = {
-        "model": settings.DEEPSEEK_MODEL,
-        "messages": messages,
-        "temperature": 0.1,
-    }
     try:
-        response = requests.post(
-            f"{settings.DEEPSEEK_BASE_URL}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            proxies={"http": None, "https": None},
-            timeout=(10.0, 60.0),
-        )
-        response.raise_for_status()
-        data = response.json()
+        data = chat_completion(messages, temperature=0.1)
         content = data["choices"][0]["message"].get("content", "")
 
         # 解析 JSON

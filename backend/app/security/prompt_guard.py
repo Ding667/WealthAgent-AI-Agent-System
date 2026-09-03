@@ -16,6 +16,7 @@ from app.db.models import SecurityLog
 from app.core.logger import get_logger
 from app.security.input_filter import InputFilter
 from app.security.output_filter import OutputFilter
+from app.services.security_service import filter_sensitive_info
 
 logger = get_logger(__name__)
 
@@ -166,11 +167,13 @@ class PromptGuard:
         """写入 SecurityLog 到数据库。"""
         db = SessionLocal()
         try:
+            # 不保存触发检测的原文，避免凭据和个人信息进入安全审计表。
+            safe_content, _ = filter_sensitive_info(content or "")
             log_entry = SecurityLog(
                 user_id=user_id,
                 risk_type=risk_type,
                 risk_level=risk_level,
-                content=content[:500] if content else "",
+                content=safe_content[:500],
                 detail=json.dumps({
                     "reason": detail,
                     "action": action,
@@ -189,6 +192,7 @@ class PromptGuard:
     # ---- 查询日志 ----
     @staticmethod
     def get_logs(user_id: int | None = None, risk_type: str | None = None,
+                 risk_level: str | None = None,
                  page: int = 1, page_size: int = 20) -> dict:
         """查询安全日志（分页）。"""
         db = SessionLocal()
@@ -198,6 +202,8 @@ class PromptGuard:
                 q = q.filter(SecurityLog.user_id == user_id)
             if risk_type:
                 q = q.filter(SecurityLog.risk_type == risk_type)
+            if risk_level:
+                q = q.filter(SecurityLog.risk_level == risk_level)
 
             total = q.count()
             offset = (page - 1) * page_size

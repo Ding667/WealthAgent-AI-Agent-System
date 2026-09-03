@@ -188,3 +188,34 @@ def delete_session(session_id: int, user_id: int) -> bool:
         raise
     finally:
         db.close()
+
+
+def update_session_title(session_id: int, title: str) -> bool:
+    """更新会话标题。"""
+    db = SessionLocal()
+    try:
+        session = db.query(ConversationSession).filter(
+            ConversationSession.id == session_id
+        ).first()
+        if session is None:
+            return False
+        session.title = title
+        db.commit()
+        logger.info("[conv] session title updated: id=%d title=%s", session_id, title)
+        return True
+    except Exception:
+        db.rollback()
+        return False
+    finally:
+        db.close()
+
+
+def count_messages(session_id: int) -> int:
+    """统计会话消息数量，用于判断是否是第一条消息。"""
+    db = SessionLocal()
+    try:
+        return db.query(ConversationMessage).filter(
+            ConversationMessage.session_id_fk == session_id
+        ).count()
+    finally:
+        db.close()

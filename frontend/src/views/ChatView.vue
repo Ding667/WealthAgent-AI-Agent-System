@@ -1,145 +1,22 @@
 <template>
   <div class="chat-app">
-    <!-- ========== 登录界面 ========== -->
-    <div v-if="!isLoggedIn" class="auth-page">
-      <div class="auth-card">
-        <div class="auth-header">
-          <h2>WealthAgent</h2>
-          <p>AI 财富助手</p>
-        </div>
-
-        <el-form :model="authForm" :rules="authRules" ref="authFormRef" @submit.prevent>
-          <el-form-item prop="username">
-            <el-input
-              v-model="authForm.username"
-              placeholder="用户名"
-              :prefix-icon="User"
-              size="large"
-            />
-          </el-form-item>
-          <el-form-item prop="password">
-            <el-input
-              v-model="authForm.password"
-              type="password"
-              placeholder="密码"
-              :prefix-icon="Lock"
-              size="large"
-              show-password
-              @keyup.enter="handleLogin"
-            />
-          </el-form-item>
-
-          <el-button
-            type="primary"
-            size="large"
-            :loading="authLoading"
-            block
-            @click="handleLogin"
-          >
-            登 录
-          </el-button>
-
-          <el-button
-            text
-            size="small"
-            style="margin-top:12px;width:100%"
-            @click="showRegister = !showRegister"
-          >
-            {{ showRegister ? '已有账号？去登录' : '没有账号？去注册' }}
-          </el-button>
-
-          <template v-if="showRegister">
-            <el-form-item prop="confirmPassword" style="margin-top:12px">
-              <el-input
-                v-model="authForm.confirmPassword"
-                type="password"
-                placeholder="确认密码"
-                :prefix-icon="Lock"
-                size="large"
-                show-password
-              />
-            </el-form-item>
-            <el-button
-              type="success"
-              size="large"
-              :loading="authLoading"
-              block
-              @click="handleRegister"
-            >
-              注 册
-            </el-button>
-          </template>
-        </el-form>
-
-        <p v-if="authError" class="auth-error">{{ authError }}</p>
-      </div>
-    </div>
-
-    <!-- ========== 聊天界面 ========== -->
-    <div v-else class="chat-layout">
-      <!-- 会话侧边栏 -->
-      <aside :class="['session-sidebar', { collapsed: sidebarCollapsed }]">
-        <div class="sidebar-header">
-          <el-button type="primary" size="small" @click="handleNewSession" :icon="Plus">
-            <span v-if="!sidebarCollapsed">新对话</span>
-          </el-button>
-          <el-button
-            text
-            size="small"
-            @click="sidebarCollapsed = !sidebarCollapsed"
-            style="margin-left:auto"
-          >
-            <el-icon><component :is="sidebarCollapsed ? Expand : Fold" /></el-icon>
-          </el-button>
-        </div>
-
-        <div class="session-list" v-if="!sidebarCollapsed">
-          <div v-if="sessions.length === 0" class="session-empty">暂无会话</div>
-          <div
-            v-for="s in sessions"
-            :key="s.session_id"
-            :class="['session-item', { active: s.session_id === activeSessionId }]"
-            @click="switchSession(s.session_id)"
-          >
-            <span class="session-title">{{ s.title }}</span>
-            <el-popconfirm
-              title="确定删除此会话？"
-              @confirm="handleDeleteSession(s.session_id, $event)"
-              @click.stop
-            >
-              <template #reference>
-                <el-button text size="small" type="danger" :icon="Delete" />
-              </template>
-            </el-popconfirm>
-          </div>
-        </div>
-
-        <div class="sidebar-footer" v-if="!sidebarCollapsed">
-          <el-button text size="small" @click="handleLogout" :icon="SwitchButton">
-            退出登录
-          </el-button>
-        </div>
-      </aside>
-
+    <div class="chat-layout">
       <!-- 聊天主区域 -->
       <main class="chat-main">
         <!-- 顶部导航 -->
         <div class="chat-top-bar">
-          <el-button text :icon="HomeFilled" @click="goHome">返回首页</el-button>
           <el-button type="primary" size="small" :icon="Plus" @click="handleNewSession">新聊天</el-button>
         </div>
 
         <!-- 空状态 -->
         <div v-if="messages.length === 0 && !streaming" class="chat-empty">
-          <div class="empty-icon">💬</div>
-          <h3>欢迎使用 WealthAgent</h3>
-          <p>我是您的 AI 财富助手，可以帮您：</p>
+          <div class="empty-icon">◌</div>
+          <h3>你的 AI 财富顾问</h3>
+          <p>从一个真实目标开始，我会先了解你的情况，再给出有依据的解释和测算。</p>
           <div class="feature-hints">
-            <span>📊 查询基金信息</span>
-            <span>📈 评估投资风险</span>
-            <span>💰 计算预期收益</span>
-            <span>📚 检索金融知识</span>
+            <button v-for="item in scenarioPrompts" :key="item.title" class="scenario-chip" @click="inputText = item.prompt; handleSend()"><b>{{ item.title }}</b><span>{{ item.desc }}</span></button>
           </div>
+          <div class="chat-disclaimer">教育信息与演示数据不构成投资建议。涉及具体交易前，请核验官方披露信息。</div>
         </div>
 
         <!-- 消息列表 -->
@@ -174,6 +51,7 @@
                         <span class="tool-arg-val">{{ v }}</span>
                       </span>
                     </div>
+                    <div v-if="tc.result" class="tool-result"><span>结构化结果</span><code>{{ formatToolResult(tc.result) }}</code></div>
                   </div>
                 </div>
                 <!-- 知识来源 -->
@@ -197,6 +75,14 @@
                 <div v-if="msg.error" class="msg-error">
                   ⚠️ {{ msg.error }}
                 </div>
+                <div v-if="msg.content && !msg.error" class="message-actions">
+                  <span v-if="msg.feedbackSubmitted" class="feedback-done">已记录反馈</span>
+                  <template v-else>
+                    <el-button text size="small" @click="submitFeedback(msg, 5)">有帮助</el-button>
+                    <el-button text size="small" @click="submitFeedback(msg, 2)">指出问题</el-button>
+                  </template>
+                </div>
+                <div v-if="msg.content && !msg.error" class="finance-safety"><span>风险提示</span> 内容用于金融知识学习和情景测算，不构成投资建议；请核验数据日期与官方披露。</div>
               </template>
             </div>
           </div>
@@ -256,7 +142,7 @@
 
 <script setup>
 import { ref, reactive, nextTick, onMounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRouter, useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { User, Lock, Plus, Delete, Expand, Fold, Promotion, Close, SwitchButton, HomeFilled } from '@element-plus/icons-vue'
 import { marked } from 'marked'
@@ -269,6 +155,7 @@ import {
   deleteSession,
   getSessionMessages,
   chatStream,
+  submitChatFeedback,
 } from '../api/chat.js'
 
 // ---- Markdown 配置 ----
@@ -277,17 +164,29 @@ marked.setOptions({
   gfm: true,
 })
 
+/**
+ * 清理 DeepSeek DSML 标签（工具调用的内部 XML 格式）
+ * 例如: <| | DSML | | tool_calls>, <|/ | DSML | | tool_calls>
+ */
+function cleanDSMLTags(text) {
+  if (!text) return ''
+  // 匹配所有 DSML 标签：<| ...> 或 </| ...>（< 和 | 之间可能有空格）
+  return text.replace(/<\/?\s*\|\s*\|\s*DSML\s*\|\s*\|[^>]*>/gi, '').trim()
+}
+
 function renderMarkdown(text) {
   if (!text) return ''
+  const cleaned = cleanDSMLTags(text)
   try {
-    return marked.parse(text)
+    return marked.parse(cleaned)
   } catch {
-    return text.replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    return cleaned.replace(/</g, '&lt;').replace(/>/g, '&gt;')
   }
 }
 
 // ---- 路由 ----
 const router = useRouter()
+const route = useRoute()
 function goHome() {
   router.push('/dashboard')
 }
@@ -379,7 +278,13 @@ async function handleNewSession() {
     activeSessionId.value = s.session_id
     messages.value = []
   } catch (e) {
-    ElMessage.error('创建会话失败')
+    if (e.response?.status === 401) {
+      ElMessage.error('登录已过期，请重新登录')
+    } else if (e.message?.includes('Network') || !e.response) {
+      ElMessage.error('无法连接服务器，请检查后端服务是否在运行')
+    } else {
+      ElMessage.error('创建会话失败：' + (e.response?.data?.detail || e.message || '未知错误'))
+    }
   }
 }
 
@@ -423,7 +328,14 @@ const streaming = ref(false)
 const streamContent = ref('')
 const agentStatus = reactive({ visible: false, phase: '', message: '', tools: [] })
 const errorMsg = ref('')
+const scenarioPrompts = [
+  { title: '建立应急金', desc: '根据收入和支出建立安全垫', prompt: '我想建立应急金，请先问我需要了解哪些收入、支出和家庭情况。' },
+  { title: '规划购房目标', desc: '拆解期限、月投入与情景', prompt: '我计划 3 年后买房，请帮我建立目标并比较不同储蓄方案。' },
+  { title: '理解基金风险', desc: '解释波动、回撤与风险等级', prompt: '请用通俗语言解释指数基金的风险，并说明我还需要提供哪些信息。' },
+  { title: '测算长期收益', desc: '比较本金、收益与通胀影响', prompt: '请帮我测算每月投入 3000 元、持续 10 年的三种收益情景。' },
+]
 const messagesContainer = ref(null)
+const pendingTraceId = ref(null)
 let abortFn = null
 
 function scrollToBottom() {
@@ -464,6 +376,7 @@ async function doSend(text) {
   agentStatus.tools = []
   let pendingSources = []
   let pendingToolCalls = []
+  let pendingTraceId = null
 
   abortFn = chatStream(text, activeSessionId.value, {
     onAgentStatus(status) {
@@ -495,14 +408,38 @@ async function doSend(text) {
       pendingSources = sources
     },
 
+    onMeta(meta) {
+      pendingTraceId = meta.trace_id || meta.traceId || null
+    },
+
+    onSessionTitle(data) {
+      // 更新会话列表中的标题
+      const s = sessions.value.find(x => x.session_id === data.session_id)
+      if (s) s.title = data.title
+    },
+
     onDone() {
-      // 将流式内容固化为消息
+      // 如果用到了知识库或工具，在回答末尾追加来源说明
       if (streamContent.value) {
+        let finalContent = streamContent.value
+        const refs = []
+        if (pendingSources.length > 0) {
+          const names = pendingSources.map(s => s.document_name).filter(Boolean).join('、')
+          if (names) refs.push(`知识库：${names}`)
+        }
+        if (pendingToolCalls.length > 0) {
+          const tools = pendingToolCalls.map(t => t.tool_name).join('、')
+          if (tools) refs.push(`工具调用：${tools}`)
+        }
+        if (refs.length > 0) {
+          finalContent += `\n\n---\n📎 **参考来源**：${refs.join('；')}`
+        }
         messages.value.push({
           role: 'assistant',
-          content: streamContent.value,
+          content: finalContent,
           sources: pendingSources,
           toolCalls: pendingToolCalls,
+          trace_id: pendingTraceId,
           showSources: true,
         })
       }
@@ -521,6 +458,7 @@ async function doSend(text) {
           error: msg,
           sources: pendingSources,
           toolCalls: pendingToolCalls,
+          trace_id: pendingTraceId,
           showSources: true,
         })
       }
@@ -540,70 +478,48 @@ function abortStream() {
   streaming.value = false
   agentStatus.visible = false
 }
+function formatToolResult(result) {
+  try { const text = typeof result === 'string' ? result : JSON.stringify(result); return text.length > 420 ? `${text.slice(0, 420)}…` : text } catch { return '结果不可预览' }
+}
+
+async function submitFeedback(msg, rating) {
+  if (!msg.trace_id) { ElMessage.info('这条回答没有可用的 Trace，请稍后重试'); return }
+  try { await submitChatFeedback(msg.trace_id, rating); msg.feedbackSubmitted = true; ElMessage.success('感谢反馈') }
+  catch { ElMessage.error('反馈提交失败，请稍后重试') }
+}
 
 onMounted(async () => {
+  if (route.query.prompt) inputText.value = String(route.query.prompt)
   if (loggedIn.value) {
     await loadSessions()
+    if (route.query.session) await switchSession(Number(route.query.session))
   }
 })
 </script>
 
 <style scoped>
-/* ==================== 登录页 ==================== */
-.auth-page {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  min-height: 100vh;
-  background: linear-gradient(135deg, #1d1e2c 0%, #2a2b3d 100%);
-}
-
-.auth-card {
-  width: 400px;
-  padding: 40px;
-  background: #fff;
-  border-radius: 12px;
-  box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
-}
-
-.auth-header {
-  text-align: center;
-  margin-bottom: 32px;
-}
-
-.auth-header h2 {
-  font-size: 28px;
-  color: #409EFF;
-  margin: 0;
-}
-
-.auth-header p {
-  color: #909399;
-  margin-top: 8px;
-}
-
-.auth-error {
-  color: #f56c6c;
-  text-align: center;
-  margin-top: 16px;
-  font-size: 13px;
-}
-
 /* ==================== 聊天布局 ==================== */
+.chat-app {
+  height: 100%;
+  display: flex;
+}
+
 .chat-layout {
   display: flex;
-  height: 100vh;
+  flex: 1;
+  height: 100%;
   overflow: hidden;
 }
 
 /* --- 侧边栏 --- */
 .session-sidebar {
   width: 260px;
-  background: #1d1e2c;
+  background: linear-gradient(180deg, #0C0F1A 0%, #111524 100%);
   display: flex;
   flex-direction: column;
   transition: width 0.25s;
   flex-shrink: 0;
+  border-right: 1px solid rgba(201, 169, 97, 0.1);
 }
 
 .session-sidebar.collapsed {
@@ -615,7 +531,7 @@ onMounted(async () => {
   align-items: center;
   padding: 12px;
   gap: 8px;
-  border-bottom: 1px solid #2a2b3d;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 .session-list {
@@ -625,7 +541,7 @@ onMounted(async () => {
 }
 
 .session-empty {
-  color: #6b6f80;
+  color: rgba(255, 255, 255, 0.45);
   text-align: center;
   padding: 40px 0;
   font-size: 13px;
@@ -636,20 +552,21 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   padding: 10px 12px;
-  border-radius: 8px;
+  border-radius: 10px;
   cursor: pointer;
-  color: #a0a8c0;
+  color: rgba(255, 255, 255, 0.6);
   margin-bottom: 4px;
-  transition: background 0.2s;
+  transition: all 0.2s ease;
 }
 
 .session-item:hover {
-  background: #2a2b3d;
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.85);
 }
 
 .session-item.active {
-  background: #409EFF22;
-  color: #409EFF;
+  background: rgba(201, 169, 97, 0.15);
+  color: #C9A961;
 }
 
 .session-title {
@@ -662,7 +579,7 @@ onMounted(async () => {
 
 .sidebar-footer {
   padding: 12px;
-  border-top: 1px solid #2a2b3d;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
 }
 
 /* --- 聊天主区域 --- */
@@ -670,7 +587,7 @@ onMounted(async () => {
   flex: 1;
   display: flex;
   flex-direction: column;
-  background: #f5f7fa;
+  background: #F6F7F9;
   min-width: 0;
 }
 
@@ -678,10 +595,11 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 20px;
+  padding: 12px 24px;
   background: #fff;
-  border-bottom: 1px solid #e4e7ed;
+  border-bottom: 1px solid #ECEEF1;
   flex-shrink: 0;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
 }
 
 .chat-empty {
@@ -690,36 +608,53 @@ onMounted(async () => {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  color: #909399;
+  color: #8B8FA3;
   gap: 12px;
 }
 
 .empty-icon {
-  font-size: 56px;
+  font-size: 40px;
   margin-bottom: 8px;
+  width: 72px;
+  height: 72px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 20px;
+  background: linear-gradient(135deg, rgba(201, 169, 97, 0.1), rgba(201, 169, 97, 0.03));
+  border: 1px solid rgba(201, 169, 97, 0.15);
 }
 
 .feature-hints {
   display: flex;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
   justify-content: center;
   margin-top: 8px;
+  max-width: 760px;
 }
 
-.feature-hints span {
-  padding: 6px 14px;
-  background: #fff;
-  border-radius: 20px;
-  font-size: 13px;
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.06);
+.scenario-chip {
+  display:flex; flex-direction:column; align-items:flex-start; gap:4px; text-align:left;
+  padding: 11px 14px; min-width: 220px; border:1px solid #ECEEF1; border-radius:8px;
+  background:#fff; color:#1A1D2E; cursor:pointer; transition:all .18s;
 }
+.scenario-chip:hover { border-color:#C9A961; box-shadow:0 4px 16px rgba(201,169,97,.15); transform: translateY(-1px); }
+.scenario-chip span { color:#8B8FA3; font-size:12px; }
+.chat-disclaimer { max-width:680px; color:#8B8FA3; font-size:12px; text-align:center; line-height:1.6; margin-top:8px; }
+.message-actions { border-top:1px solid #ECEEF1; margin-top:12px; padding-top:6px; }
+.finance-safety { margin-top:8px; padding:8px 10px; border-left:3px solid #D97757; background:#FDF8EC; color:#A88B4A; font-size:12px; line-height:1.5; }
+.finance-safety span { font-weight:600; margin-right:6px; }
+.tool-result { margin-top:8px; padding:8px; border-radius:4px; background:#F6F7F9; color:#8B8FA3; font-size:12px; }
+.tool-result span { display:block; font-weight:600; margin-bottom:4px; color:#A88B4A; }
+.tool-result code { white-space:pre-wrap; word-break:break-word; font-family:ui-monospace, SFMono-Regular, Consolas, monospace; }
+@media (max-width:700px) { .scenario-chip { min-width: 0; width:100%; } .feature-hints { padding:0 18px; } .chat-empty { padding:24px 10px; } }
 
 /* --- 消息区域 --- */
 .chat-messages {
   flex: 1;
   overflow-y: auto;
-  padding: 20px 24px;
+  padding: 24px;
   scroll-behavior: smooth;
 }
 
@@ -757,14 +692,15 @@ onMounted(async () => {
 }
 
 .message-bubble.user {
-  background: #409EFF;
+  background: linear-gradient(135deg, #C9A961 0%, #B8943F 100%);
   color: #fff;
   border-bottom-right-radius: 4px;
+  box-shadow: 0 2px 8px rgba(201, 169, 97, 0.25);
 }
 
 .message-bubble.assistant {
   background: #fff;
-  color: #303133;
+  color: #1A1D2E;
   border-bottom-left-radius: 4px;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
 }
@@ -773,7 +709,7 @@ onMounted(async () => {
 .markdown-body :deep(p) { margin: 0 0 8px 0; }
 .markdown-body :deep(p:last-child) { margin-bottom: 0; }
 .markdown-body :deep(pre) {
-  background: #f0f2f5;
+  background: #F0F1F4;
   padding: 12px 16px;
   border-radius: 8px;
   overflow-x: auto;
@@ -781,7 +717,7 @@ onMounted(async () => {
   margin: 8px 0;
 }
 .markdown-body :deep(code) {
-  background: #f0f2f5;
+  background: #F0F1F4;
   padding: 2px 6px;
   border-radius: 4px;
   font-size: 13px;
@@ -792,40 +728,40 @@ onMounted(async () => {
   margin: 8px 0;
 }
 .markdown-body :deep(th), .markdown-body :deep(td) {
-  border: 1px solid #dcdfe6;
+  border: 1px solid #ECEEF1;
   padding: 6px 12px;
   text-align: left;
 }
-.markdown-body :deep(th) { background: #f5f7fa; }
+.markdown-body :deep(th) { background: #F6F7F9; }
 .markdown-body :deep(ul), .markdown-body :deep(ol) { padding-left: 20px; margin: 4px 0; }
 .markdown-body :deep(li) { margin: 2px 0; }
 
 .msg-error {
   margin-top: 8px;
   padding: 8px 12px;
-  background: #fef0f0;
+  background: #FDF0EE;
   border-radius: 6px;
-  color: #f56c6c;
+  color: #C0392B;
   font-size: 13px;
 }
 
 /* 工具执行步骤 */
 .tool-trace {
   margin-top: 10px;
-  border-top: 1px solid #e4e7ed;
+  border-top: 1px solid #ECEEF1;
   padding-top: 8px;
 }
 
 .tool-trace-title {
   font-size: 13px;
-  color: #e6a23c;
+  color: #D97757;
   font-weight: 600;
   margin-bottom: 6px;
 }
 
 .tool-step {
-  background: #fdf6ec;
-  border: 1px solid #f0d78c;
+  background: #FDF8EC;
+  border: 1px solid rgba(201, 169, 97, 0.3);
   border-radius: 6px;
   padding: 8px 12px;
   margin-bottom: 6px;
@@ -841,12 +777,12 @@ onMounted(async () => {
 .tool-step-name {
   font-size: 13px;
   font-weight: 700;
-  color: #e6a23c;
+  color: #D97757;
 }
 
 .tool-step-time {
   font-size: 11px;
-  color: #909399;
+  color: #8B8FA3;
 }
 
 .tool-step-args {
@@ -860,23 +796,23 @@ onMounted(async () => {
   background: #fff;
   padding: 2px 8px;
   border-radius: 4px;
-  border: 1px solid #e4e7ed;
+  border: 1px solid #ECEEF1;
 }
 
 .tool-arg-key {
-  color: #909399;
+  color: #8B8FA3;
   margin-right: 4px;
 }
 
 .tool-arg-val {
-  color: #303133;
+  color: #1A1D2E;
   font-weight: 500;
 }
 
 /* 知识来源 */
 .rag-sources {
   margin-top: 12px;
-  border-top: 1px solid #e4e7ed;
+  border-top: 1px solid #ECEEF1;
   padding-top: 10px;
 }
 
@@ -886,14 +822,14 @@ onMounted(async () => {
   justify-content: space-between;
   cursor: pointer;
   font-size: 13px;
-  color: #409EFF;
+  color: #C9A961;
   font-weight: 600;
   padding: 4px 0;
   user-select: none;
 }
 
 .sources-toggle:hover {
-  color: #337ecc;
+  color: #A88B4A;
 }
 
 .toggle-arrow {
@@ -906,8 +842,8 @@ onMounted(async () => {
 }
 
 .source-item {
-  background: #f8fafc;
-  border: 1px solid #e4e7ed;
+  background: #F6F7F9;
+  border: 1px solid #ECEEF1;
   border-radius: 6px;
   padding: 10px 12px;
   margin-bottom: 8px;
@@ -927,30 +863,30 @@ onMounted(async () => {
 }
 
 .source-doc {
-  color: #303133;
+  color: #1A1D2E;
   font-weight: 600;
 }
 
 .source-cat {
-  color: #909399;
-  background: #f0f2f5;
+  color: #8B8FA3;
+  background: #F0F1F4;
   padding: 1px 8px;
   border-radius: 10px;
 }
 
 .source-score {
-  color: #67c23a;
+  color: #788C5D;
   font-weight: 700;
 }
 
 .source-content {
   font-size: 13px;
-  color: #606266;
+  color: #1A1D2E;
   line-height: 1.6;
   padding: 8px;
   background: #fff;
   border-radius: 4px;
-  border-left: 3px solid #409EFF;
+  border-left: 3px solid #C9A961;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -966,29 +902,30 @@ onMounted(async () => {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 8px 16px;
+  padding: 8px 18px;
   background: #fff;
   border-radius: 20px;
-  box-shadow: 0 2px 8px rgba(64, 158, 255, 0.15);
+  box-shadow: 0 2px 12px rgba(201, 169, 97, 0.12);
   font-size: 13px;
-  color: #606266;
+  color: #1A1D2E;
+  border: 1px solid rgba(201, 169, 97, 0.15);
 }
 
 .status-dot {
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: #409EFF;
+  background: #C9A961;
   animation: pulse 1.2s ease-in-out infinite;
 }
 
-.status-dot.analyzing { background: #e6a23c; }
+.status-dot.analyzing { background: #D97757; }
 .status-dot.thinking { background: #9b59b6; }
-.status-dot.planning { background: #409EFF; }
-.status-dot.rag { background: #67c23a; }
-.status-dot.tool { background: #e6a23c; }
+.status-dot.planning { background: #C9A961; }
+.status-dot.rag { background: #788C5D; }
+.status-dot.tool { background: #D97757; }
 .status-dot.reflection { background: #9b59b6; }
-.status-dot.generation { background: #409EFF; }
+.status-dot.generation { background: #C9A961; }
 
 @keyframes pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
@@ -996,7 +933,7 @@ onMounted(async () => {
 }
 
 .status-tools {
-  color: #e6a23c;
+  color: #D97757;
   font-family: monospace;
 }
 
@@ -1005,7 +942,7 @@ onMounted(async () => {
   display: inline-block;
   width: 2px;
   height: 16px;
-  background: #409EFF;
+  background: #C9A961;
   animation: blink 0.8s infinite;
   vertical-align: text-bottom;
   margin-left: 2px;
@@ -1023,7 +960,8 @@ onMounted(async () => {
   gap: 12px;
   padding: 16px 24px;
   background: #fff;
-  border-top: 1px solid #e4e7ed;
+  border-top: 1px solid #ECEEF1;
+  box-shadow: 0 -2px 8px rgba(0, 0, 0, 0.02);
 }
 
 .chat-input-bar :deep(.el-textarea__inner) {
@@ -1038,8 +976,8 @@ onMounted(async () => {
   align-items: center;
   justify-content: space-between;
   padding: 8px 24px;
-  background: #fef0f0;
-  color: #f56c6c;
+  background: #FDF0EE;
+  color: #C0392B;
   font-size: 13px;
 }
 

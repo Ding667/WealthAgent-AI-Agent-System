@@ -67,6 +67,14 @@ def similarity_search(
         [{"content": "...", "score": 0.92, "document_id": 1, "chunk_id": 3,
           "metadata": {"category": "...", "source": "...", "importance": "..."}}, ...]
     """
+    # Avoid loading an embedding model when this user has no knowledge chunks.
+    # This path is common for a fresh install and must stay fast for chat.
+    from app.services.document_service import get_user_chunks
+    existing_chunks = get_user_chunks(user_id)
+    if not existing_chunks:
+        logger.info("[vector] no chunks found for user_id=%d", user_id)
+        return []
+
     # 1. 编码查询
     logger.info("[vector] encoding query: %s", query[:60])
     query_vec = create_embedding(query)
@@ -81,7 +89,7 @@ def similarity_search(
             )
 
     # 3. 回退：Python 内存扫描
-    return _python_bruteforce_search(user_id, query_vec, top_k)
+    return _python_bruteforce_search(user_id, query_vec, top_k, chunks=existing_chunks)
 
 
 # ---------------------------------------------------------------------------
@@ -143,14 +151,14 @@ def _pgvector_search(user_id: int, query_vec: list[float], top_k: int) -> list[d
 # ---------------------------------------------------------------------------
 # Python 内存扫描（回退路径）
 # ---------------------------------------------------------------------------
-def _python_bruteforce_search(user_id: int, query_vec: list[float], top_k: int) -> list[dict]:
+def _python_bruteforce_search(user_id: int, query_vec: list[float], top_k: int, chunks=None) -> list[dict]:
     """Python 内存暴力搜索（pgvector 不可用时的回退方案）。
 
     注意：此路径 O(N) 内存 + O(N*d) 计算，大数据量时性能差。
     """
-    from app.services.document_service import get_user_chunks
-
-    chunks = get_user_chunks(user_id)
+    if chunks is None:
+        from app.services.document_service import get_user_chunks
+        chunks = get_user_chunks(user_id)
     if not chunks:
         logger.info("[vector] no chunks found for user_id=%d", user_id)
         return []

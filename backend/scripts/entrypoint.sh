@@ -42,27 +42,16 @@ if [ "${SERVICE}" = "worker" ]; then
 else
     # ---- FastAPI Backend ----
 
-    # 数据库迁移（非致命：失败时警告但不退出）
-    echo "[entrypoint] running DB migration..."
+    # 数据库迁移（单一建表入口：pgvector 扩展 + ORM create_all + 增量 migration）
+    # 幂等，可重复执行；失败时告警但保留原有「优雅降级」语义（不阻断启动）
+    echo "[entrypoint] running DB migration (scripts/migrate.py)..."
     set +e
-    python -c "
-import sys, traceback
-try:
-    from app.db.database import engine
-    from app.db.models import Base
-    Base.metadata.create_all(bind=engine)
-    print('[entrypoint] migration done')
-except Exception as e:
-    print(f'[entrypoint] migration WARNING: {e}', file=sys.stderr)
-    # 打印简要 traceback 帮助排查
-    print(traceback.format_exc(), file=sys.stderr)
-    sys.exit(0)
-"
+    python scripts/migrate.py
     MIGRATE_EXIT=$?
     set -e
 
     if [ $MIGRATE_EXIT -ne 0 ]; then
-        echo "[entrypoint] migration had issues but will start anyway (DB may need init)"
+        echo "[entrypoint] migration failed (exit=$MIGRATE_EXIT) but will start anyway; check logs"
     fi
 
     echo "[entrypoint] starting uvicorn (workers=${APP_WORKERS})"

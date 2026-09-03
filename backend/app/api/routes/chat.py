@@ -5,7 +5,7 @@ Phase 10-80: 增加 AgentTrace 记录，让 Trace 页面有真实数据。
 import time
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 
 from app.services.agent_service import agent_loop_with_rag
 from app.services.memory_service import add_memory
@@ -34,7 +34,12 @@ from app.services.security_service import (
     sanitize_output,
     check_tool_permission,
 )
+from app.services.auth_service import get_user_level
 from app.security.rate_limiter import rate_limit
+from app.services.financial_capture_service import (
+    extract_financial_records_hybrid, get_pending_capture,
+    update_capture, resolve_capture, capture_hint_for_message,
+)
 
 logger = get_logger(__name__)
 router = APIRouter()
@@ -44,6 +49,7 @@ router = APIRouter()
 def chat(
     message: str,
     session_id: int | None = None,
+    request: Request = None,
     current_user: User = Depends(get_current_user),
     _rl: None = Depends(rate_limit("chat")),
 ):
@@ -62,16 +68,35 @@ def chat(
     5. 保存 ChatHistory
     """
     user_id = current_user.id
+    user_level = get_user_level(user_id)
     logger.info("[chat] user_id=%d session=%s message=%s", user_id, session_id, message)
 
-    # ===== 步骤0: 安全检查（Prompt Injection + 敏感信息过滤） =====
-    security = sanitize_input(message)
+    # ===== 步骤0: 统一输入安全检查（兼容旧版过滤 + PromptGuard v2） =====
+    from app.security.prompt_guard import PromptGuard
+    security = PromptGuard.check_input(message, user_id=user_id)
     if security["blocked"]:
         logger.warning("[chat] BLOCKED injection: user=%d reason=%s", user_id, security["block_reason"])
         raise HTTPException(status_code=400, detail=f"输入被安全策略拦截: {security['block_reason']}")
     if security["warnings"]:
         logger.warning("[chat] security warnings: %s", security["warnings"])
     message = security["sanitized_query"]
+
+    # ===== 财务数据采集：提取后必须经用户确认才入库 =====
+    # 仅处理待确认记录的确认/取消/修改指令；含金额的新输入不再抢占分析，
+    # 改为在正常回答末尾附保存提示（见步骤2 之后的 capture_hint_for_message）。
+    pending = get_pending_capture(user_id)
+    normalized = message.strip().lower()
+    if pending and normalized in {"确认", "确认保存", "保存", "是", "好的", "yes", "ok"}:
+        resolved = resolve_capture(user_id, "confirm")
+        return {"question": message, "answer": "已确认并保存财务数据，之后可以随时让我查询或分析。", "trace_id": None, "rag_sources": [], "memory_saved": False, "memory_status": "none", "financial_capture": resolved}
+    if pending and normalized in {"取消", "取消保存", "不要", "否", "no"}:
+        resolved = resolve_capture(user_id, "cancel")
+        return {"question": message, "answer": "已取消保存，本次财务数据未写入数据库。", "trace_id": None, "rag_sources": [], "memory_saved": False, "memory_status": "none", "financial_capture": resolved}
+    if pending and (normalized.startswith("修改") or normalized.startswith("更正") or normalized.startswith("改为")):
+        records = extract_financial_records_hybrid(message)
+        if records:
+            updated = update_capture(user_id, records)
+            return {"question": message, "answer": "已更新待确认数据，请回复“确认”保存，或“取消”放弃。", "trace_id": None, "rag_sources": [], "memory_saved": False, "memory_status": "none", "financial_capture": updated}
 
     # ===== 步骤1: [可选] 验证会话归属 + 加载历史 =====
     history_messages = None
@@ -92,7 +117,9 @@ def chat(
         save_message(session_id, "user", message)
 
     # ===== 步骤2: Agent + RAG 一体化调用（含 Trace 记录） =====
-    request_id = str(uuid.uuid4())
+    request_id = getattr(getattr(request, "state", None), "request_id", None)
+    if not request_id:
+        request_id = str(uuid.uuid4())
     trace_id = create_trace(
         user_id=user_id,
         query=message,
@@ -106,11 +133,21 @@ def chat(
         user_id=user_id,
         query=message,
         history_messages=history_messages,
+        trace_id=trace_id,
+        request_id=request_id,
+        session_id=session_id,
+        tenant_id=current_user.tenant_id,
+        user_level=user_level,
     )
     elapsed_ms = int((time.time() - t0) * 1000)
     answer = result["answer"]
     usage = result["usage"]
     tool_calls = result["tool_calls"]
+
+    # E1: 财务采集改为"边分析边提示保存"——正常回答末尾附保存提示，不再抢占分析
+    hint = capture_hint_for_message(user_id, message)
+    if hint:
+        answer = answer + hint
 
     # 记录 Trace 步骤
     if trace_id:
@@ -118,11 +155,6 @@ def chat(
                        input_data={"query": message},
                        output_data={"chunks": result.get("knowledge_chunks", 0),
                                     "scores": result.get("knowledge_scores", [])})
-        if tool_calls:
-            for tc in tool_calls:
-                add_trace_step(trace_id, "tool", step_name=tc["name"],
-                               input_data=tc.get("args", {}),
-                               output_data=tc.get("result", {}))
         add_trace_step(trace_id, "generation", step_name="LLM生成",
                        output_data={"answer": answer[:500]},
                        duration_ms=elapsed_ms)
@@ -172,10 +204,11 @@ def chat(
         status = "none"
 
     # ===== 步骤5: 保存聊天记录 =====
-    # 输出安全过滤
-    safe_answer, answer_redacted = sanitize_output(answer)
-    if answer_redacted > 0:
-        logger.warning("[chat] output filtered: %d敏感信息 removed", answer_redacted)
+    # 统一输出安全检查，并记录新版安全事件。
+    sec_output = PromptGuard.check_output(answer, query=message, user_id=user_id)
+    safe_answer = sec_output.get("sanitized_answer", answer)
+    if sec_output.get("blocked"):
+        safe_answer = "抱歉，回答因安全原因被拦截。"
 
     db2 = SessionLocal()
     try:

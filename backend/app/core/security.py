@@ -15,7 +15,9 @@ from app.core.config import settings
 from app.db.database import SessionLocal
 from app.db.models import User
 
-bearer_scheme = HTTPBearer()
+# 由 get_current_user 统一生成认证错误，避免 FastAPI 在缺少 header 时
+# 直接返回含糊的 403 "Not authenticated"。
+bearer_scheme = HTTPBearer(auto_error=False)
 
 
 # ===== 密码 =====
@@ -70,7 +72,7 @@ def verify_token(token: str) -> dict | None:
 
 def get_current_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> User:
     """从 Authorization header 中解析 JWT，返回当前 User 对象。
 
@@ -84,6 +86,13 @@ def get_current_user(
     前端请求时需携带 header：
         Authorization: Bearer <token>
     """
+    if credentials is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
     token = credentials.credentials
     payload = verify_token(token)
     if payload is None:
@@ -92,7 +101,10 @@ def get_current_user(
             detail="invalid or expired token",
         )
 
-    user_id = int(payload.get("sub", 0))
+    try:
+        user_id = int(payload.get("sub", 0))
+    except (TypeError, ValueError):
+        user_id = 0
     if user_id == 0:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -111,6 +123,12 @@ def get_current_user(
         # Phase 10-28: 注入 request.state 供后续中间件使用
         request.state.user_id = user.id
         request.state.current_user = user
+        # Tool 权限等级统一由 RBAC 角色推导，供后续 Agent/路由复用。
+        try:
+            from app.services.auth_service import get_user_level
+            request.state.user_level = get_user_level(user.id)
+        except Exception:
+            request.state.user_level = "basic"
 
         return user
     finally:

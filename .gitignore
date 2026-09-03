@@ -78,7 +78,27 @@ knowledge-rag-report/
 # Trae
 .trae-html-share-packages/
 
+# WorkBuddy workspace data (internal, do not commit)
+.workbuddy/
+
+# Old-code recovery backup (pre-refactor)
+backend/app_recovery_image/
+
+# Internal deep-understanding report (do not commit)
+WealthAgent深度理解报告.md
+
 # Backup files
 *.bak
 *.backup
 *.tmp
+
+# 离线依赖下载方案残留（历史遗留的运行时/构建产物）
+_fetch_wheels.py
+_req_filtered.txt
+_wheels/
+_pydeps/
+.backend_pid
+
+# repair agent 日志输出残留
+repair_agent.all
+repair_agent.err

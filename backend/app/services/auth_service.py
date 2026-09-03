@@ -30,6 +30,25 @@ ROLE_PERMISSION_MAP = {
     "readonly": ["agent.chat"],
 }
 
+# Tool 权限等级唯一由 RBAC 角色推导，避免业务入口各自硬编码。
+ROLE_USER_LEVEL = {
+    "admin": "admin",
+    "manager": "premium",
+    "user": "basic",
+    "readonly": "basic",
+}
+
+
+def get_user_level(user_id: int) -> str:
+    """根据用户当前 RBAC 角色解析 Tool 权限等级。"""
+    roles = get_user_roles(user_id)
+    levels = [ROLE_USER_LEVEL.get(r["role_name"], "basic") for r in roles]
+    if "admin" in levels:
+        return "admin"
+    if "premium" in levels:
+        return "premium"
+    return "basic"
+
 
 def get_user_permissions(user_id: int) -> list[str]:
     """获取用户的所有权限码。

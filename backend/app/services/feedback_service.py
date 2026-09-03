@@ -11,8 +11,8 @@ from datetime import datetime, timedelta
 
 import requests
 
-from app.core.config import settings
 from app.core.logger import get_logger
+from app.services.deepseek import chat_completion
 from app.db.database import SessionLocal
 from app.db.models import AgentEvaluation, AgentFeedbackReport
 
@@ -47,24 +47,8 @@ FEEDBACK_SYSTEM_PROMPT = """你是Agent优化专家。
 
 def _call_deepseek_feedback(messages: list[dict]) -> tuple[str, dict]:
     """调用 DeepSeek 生成反馈分析。"""
-    payload = {
-        "model": settings.DEEPSEEK_MODEL,
-        "messages": messages,
-        "temperature": 0.2,
-    }
     try:
-        response = requests.post(
-            f"{settings.DEEPSEEK_BASE_URL}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            proxies={"http": None, "https": None},
-            timeout=(10.0, 60.0),
-        )
-        response.raise_for_status()
-        data = response.json()
+        data = chat_completion(messages, temperature=0.2)
         content = data["choices"][0]["message"].get("content", "")
         usage = data.get("usage", {})
         logger.info("[feedback] usage: tokens=%s", usage.get("total_tokens", "?"))

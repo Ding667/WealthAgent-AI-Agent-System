@@ -18,12 +18,10 @@ import time
 import traceback
 from datetime import datetime
 
-import requests
-
-from app.core.config import settings
 from app.core.logger import get_logger
 from app.db.database import SessionLocal
 from app.db.models import Workflow, WorkflowNode, WorkflowExecution
+from app.services.deepseek import chat_completion
 
 logger = get_logger(__name__)
 
@@ -249,7 +247,7 @@ class WorkflowEngine:
         execution_id = self._create_execution(workflow_id, user_id, trace_id, query, started_at)
 
         # 4. 顺序执行节点
-        context = {}
+        context = {"_user_id": user_id, "_trace_id": trace_id}
         node_results = []
         completed = 0
         failed = 0
@@ -417,8 +415,14 @@ class WorkflowEngine:
                     tool_args[key] = context[ctx_key].get("output", value)
 
         try:
-            from app.services.tools import tool_manager
-            result = tool_manager.execute(tool_name, **tool_args)
+            from app.services.tools.execution_kernel import tool_execution_kernel
+            from app.services.tools.execution_context import ExecutionContext
+            result = tool_execution_kernel.execute(
+                tool_name, tool_args,
+                context=ExecutionContext(user_id=context.get("_user_id"),
+                                          trace_id=context.get("_trace_id"),
+                                          mode="workflow")
+            )
 
             if isinstance(result, dict) and "error" in result:
                 err_msg = result["error"]
@@ -693,23 +697,7 @@ class WorkflowEngine:
     def _call_deepseek(self, messages: list[dict],
                        temperature: float = 0.3) -> tuple[str, dict]:
         """调用 DeepSeek API。"""
-        payload = {
-            "model": settings.DEEPSEEK_MODEL,
-            "messages": messages,
-            "temperature": temperature,
-        }
-        response = requests.post(
-            f"{settings.DEEPSEEK_BASE_URL}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            proxies={"http": None, "https": None},
-            timeout=(10.0, 60.0),
-        )
-        response.raise_for_status()
-        data = response.json()
+        data = chat_completion(messages, temperature=temperature)
         content = data["choices"][0]["message"].get("content", "")
         usage = data.get("usage", {})
         return content, usage

@@ -28,8 +28,12 @@ from app.api.routes.task import router as task_router
 from app.api.routes.feedback import router as feedback_router
 from app.api.routes.knowledge import router as knowledge_router
 from app.api.routes.admin import router as admin_router
+from app.api.routes.admin_v2 import router as admin_v2_router
 from app.api.routes.security_admin import router as security_admin_router
 from app.api.routes.metrics import router as metrics_router
+from app.api.routes.financial_report import router as financial_report_router
+from app.api.routes.financial_data import router as financial_data_router
+from app.api.routes.user_tools import router as user_tools_router
 from app.core.config import settings
 from app.core.logger import setup_logging
 from app.core.exceptions import BusinessException
@@ -136,8 +140,12 @@ def create_app() -> FastAPI:
     app.include_router(feedback_router, prefix="/api")
     app.include_router(knowledge_router, prefix="/api")
     app.include_router(admin_router, prefix="/api")
+    app.include_router(admin_v2_router, prefix="/api")
     app.include_router(security_admin_router, prefix="/api")
     app.include_router(metrics_router)  # /metrics 端点（不带 /api 前缀）
+    app.include_router(financial_report_router, prefix="/api")
+    app.include_router(financial_data_router, prefix="/api")
+    app.include_router(user_tools_router, prefix="/api")
 
     # 启动时初始化种子数据（DB 不可用时优雅降级，不阻断启动）
     _safe_seed("prompt",     "app.services.prompt_service",     "seed_defaults")

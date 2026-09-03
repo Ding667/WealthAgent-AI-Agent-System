@@ -180,6 +180,12 @@ DEFAULT_TOOL_LEVELS = {
     "knowledge_search":   "basic",
     "risk_analysis":      "basic",
     "portfolio_analysis": "basic",
+    "query_financial_data": "basic",
+}
+
+# 历史权限种子曾使用 query_knowledge；运行时统一到已注册工具名。
+TOOL_NAME_ALIASES = {
+    "query_knowledge": "knowledge_search",
 }
 
 USER_LEVEL_PRIORITY = {
@@ -199,6 +205,8 @@ def check_tool_permission(user_level: str, tool_name: str) -> bool:
     Returns:
         True if allowed
     """
+    tool_name = TOOL_NAME_ALIASES.get(tool_name, tool_name)
+
     # Admin 无限制
     if user_level == "admin":
         return True
@@ -211,7 +219,8 @@ def check_tool_permission(user_level: str, tool_name: str) -> bool:
         ).first()
 
         if perm and perm.allowed_tools:
-            allowed = tool_name in perm.allowed_tools
+            allowed_tools = [TOOL_NAME_ALIASES.get(name, name) for name in perm.allowed_tools]
+            allowed = tool_name in allowed_tools
             if not allowed:
                 logger.warning("[security] tool permission denied: level=%s tool=%s",
                              user_level, tool_name)
@@ -307,22 +316,18 @@ def sanitize_output(answer: str) -> tuple[str, int]:
 # ============================================================
 
 def seed_default_permissions() -> None:
-    """初始化默认工具权限（仅当无记录时）。"""
+    """初始化并补齐默认工具权限（兼容旧数据库中的权限记录）。"""
     db = SessionLocal()
     try:
-        existing = db.query(ToolPermission).first()
-        if existing:
-            return
-
         defaults = [
             ToolPermission(
                 user_level="basic",
-                allowed_tools=["get_fund_info", "calculate_return", "analyze_risk"],
+                allowed_tools=["get_fund_info", "calculate_return", "analyze_risk", "query_financial_data"],
                 description="基础用户：可查询基金、计算收益、分析风险",
             ),
             ToolPermission(
                 user_level="premium",
-                allowed_tools=["get_fund_info", "calculate_return", "analyze_risk", "query_knowledge"],
+                allowed_tools=["get_fund_info", "calculate_return", "analyze_risk", "query_financial_data", "knowledge_search"],
                 description="高级用户：额外拥有知识库查询权限",
             ),
             ToolPermission(
@@ -331,8 +336,22 @@ def seed_default_permissions() -> None:
                 description="管理员：无限制",
             ),
         ]
-        db.add_all(defaults)
+        for default in defaults:
+            existing = db.query(ToolPermission).filter_by(user_level=default.user_level).first()
+            if existing is None:
+                db.add(default)
+                continue
+            # 仅补齐代码已声明的工具，不覆盖管理员或用户自定义权限。
+            if existing.allowed_tools is not None and default.allowed_tools:
+                current = list(existing.allowed_tools or [])
+                changed = False
+                for tool_name in default.allowed_tools:
+                    if tool_name not in current:
+                        current.append(tool_name)
+                        changed = True
+                if changed:
+                    existing.allowed_tools = current
         db.commit()
-        logger.info("[security] seeded %d default permissions", len(defaults))
+        logger.info("[security] default permissions ensured for %d levels", len(defaults))
     finally:
         db.close()

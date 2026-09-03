@@ -1,0 +1,157 @@
+/* ============================================================
+   金融智能Agent — 金色财富主题 全局样式
+   ============================================================ */
+
+:root {
+  /* ---- 主色：金色系 ---- */
+  --gold-primary: #C9A227;       /* 主金色：按钮、激活状态 */
+  --gold-dark: #B8860B;          /* 深金：强调文字、边框 */
+  --gold-metallic: #D4AF37;      /* 金属金：高亮、装饰 */
+  --gold-light: #F0D878;         /* 浅金：浅色背景强调 */
+  --gold-pale: #FDF6E3;          /* 极浅金：卡片 hover 背景 */
+
+  /* ---- 深色背景系 ---- */
+  --dark-bg: #0F0F1A;            /* 侧边栏、登录页主背景 */
+  --dark-mid: #1A1A2E;           /* 次级深色区域 */
+  --dark-light: #2A2B3E;         /* 深色卡片背景 */
+
+  /* ---- 浅色背景系 ---- */
+  --content-bg: #FAF8F1;         /* 主内容区背景：温暖米白 */
+  --card-bg: #FFFFFF;            /* 卡片背景 */
+  --surface-bg: #F5F0E8;         /* 次级表面背景 */
+
+  /* ---- 文字色 ---- */
+  --text-light: #F5F0E8;         /* 深色背景上的文字 */
+  --text-dark: #1A1A2E;         /* 浅色背景上的文字 */
+  --text-secondary: #8B8378;    /* 次级文字 */
+  --text-muted: #B0AEA5;        /* 弱化文字 */
+
+  /* ---- 边框与分割 ---- */
+  --border-color: #E8E6DC;       /* 标准边框 */
+  --border-dark: #2A2B3E;        /* 深色区域边框 */
+
+  /* ---- 功能色 ---- */
+  --success: #788C5D;            /* 成功 */
+  --warning: #D97757;            /* 警告 */
+  --danger: #C0392B;             /* 危险 */
+
+  /* ---- 阴影 ---- */
+  --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.08);
+  --shadow-lg: 0 12px 40px rgba(0, 0, 0, 0.12);
+  --shadow-gold: 0 4px 16px rgba(201, 162, 39, 0.15);
+
+  /* ---- 圆角 ---- */
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+
+  /* ---- 过渡 ---- */
+  --transition: 0.2s ease;
+}
+
+/* ============================================================
+   Element Plus 主题覆盖
+   ============================================================ */
+:root {
+  --el-color-primary: #C9A227;
+  --el-color-primary-light-3: #D4AF37;
+  --el-color-primary-light-5: #E0C45A;
+  --el-color-primary-light-7: #ECD982;
+  --el-color-primary-light-8: #F0D878;
+  --el-color-primary-light-9: #FDF6E3;
+  --el-color-primary-dark-2: #B8860B;
+  --el-border-radius-base: 8px;
+  --el-font-family: 'Lora', 'Microsoft YaHei', Georgia, serif;
+}
+
+/* ============================================================
+   全局基础样式
+   ============================================================ */
+body {
+  font-family: 'Lora', 'Microsoft YaHei', Georgia, serif;
+  color: var(--text-dark);
+  background: var(--content-bg);
+  margin: 0;
+}
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: 'Poppins', 'Microsoft YaHei', sans-serif;
+  font-weight: 600;
+}
+
+/* ============================================================
+   通用组件样式
+   ============================================================ */
+
+/* 金色卡片 */
+.gold-card {
+  background: var(--card-bg);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  border: 1px solid var(--border-color);
+  transition: var(--transition);
+}
+.gold-card:hover {
+  box-shadow: var(--shadow-gold);
+  border-color: var(--gold-light);
+}
+
+/* 金色按钮变体 */
+.gold-btn {
+  background: var(--gold-primary) !important;
+  border-color: var(--gold-primary) !important;
+  color: #fff !important;
+  transition: var(--transition);
+}
+.gold-btn:hover {
+  background: var(--gold-dark) !important;
+  border-color: var(--gold-dark) !important;
+}
+
+/* 金色文字 */
+.gold-text {
+  color: var(--gold-primary);
+}
+
+/* 金色标题 */
+.gold-title {
+  font-family: 'Poppins', 'Microsoft YaHei', sans-serif;
+  color: var(--gold-primary);
+  font-weight: 600;
+}
+
+/* 分割线带金色 */
+.gold-divider {
+  height: 2px;
+  background: linear-gradient(90deg, var(--gold-primary), transparent);
+  border: none;
+  margin: 16px 0;
+}
+
+/* 滚动条样式 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--gold-dark);
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--gold-primary);
+}
+
+/* ============================================================
+   动画
+   ============================================================ */
+@keyframes fadeIn {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.fade-in {
+  animation: fadeIn 0.3s ease;
+}

@@ -49,7 +49,7 @@
     </el-card>
 
     <!-- 文档列表 -->
-    <el-card shadow="hover" class="list-card">
+    <el-card ref="cardRef" shadow="hover" class="list-card">
       <template #header>
         <div class="card-header">
           <span class="card-title">知识库文档列表</span>
@@ -71,9 +71,9 @@
         </template>
       </el-alert>
 
-      <el-table :data="documents" stripe v-loading="loading" empty-text="暂无文档，请上传">
+      <el-table :data="documents" stripe v-loading="loading" :height="tableHeight" empty-text="暂无文档，请上传">
         <el-table-column prop="id" label="ID" width="60" />
-        <el-table-column prop="name" label="文档名称" min-width="200" show-overflow-tooltip>
+        <el-table-column prop="name" label="文档名称" min-width="300" show-overflow-tooltip>
           <template #default="{ row }">
             <el-icon style="margin-right: 6px; vertical-align: middle">
               <Document />
@@ -189,7 +189,7 @@
 </template>
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Document, UploadFilled, Loading, RefreshRight, DataBoard, Files, Collection } from '@element-plus/icons-vue'
 import { getKnowledgeList, uploadKnowledge, deleteKnowledge, getKnowledgeStats, getKnowledgeChunks } from '../api/admin'
@@ -198,6 +198,23 @@ const loading = ref(false)
 const uploading = ref(false)
 const documents = ref([])
 const selectedFile = ref(null)
+const cardRef = ref(null)
+const tableHeight = ref(240)
+
+/** 表格高度 = 卡片内容区扣除「处理中提示条」后的剩余高度（文档多时表格内部滚动） */
+function updateTableHeight() {
+  const card = cardRef.value?.$el
+  if (!card) return
+  const body = card.querySelector('.el-card__body')
+  if (!body) return
+  const bodyRect = body.getBoundingClientRect()
+  let endY = bodyRect.top + 20 // 顶部 padding
+  const alert = card.querySelector('.el-alert')
+  if (alert && alert.offsetParent !== null) {
+    endY = alert.getBoundingClientRect().bottom + 12 // 提示条 + 下边距
+  }
+  tableHeight.value = Math.max(140, Math.floor(bodyRect.bottom - 20 - endY))
+}
 const stats = ref({
   total_documents: 0,
   completed_documents: 0,
@@ -302,6 +319,8 @@ async function fetchList() {
     ElMessage.warning('知识库列表加载失败')
   } finally {
     loading.value = false
+    await nextTick()
+    updateTableHeight()
   }
 }
 
@@ -356,21 +375,27 @@ function stopPolling() {
 onMounted(async () => {
   await fetchList()
   startPollingIfNeeded()
+  window.addEventListener('resize', updateTableHeight)
 })
 
 onUnmounted(() => {
   stopPolling()
+  window.removeEventListener('resize', updateTableHeight)
 })
 </script>
 
 <style scoped>
 .knowledge-page {
-  max-width: 1200px;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
 }
 
 /* 统计卡片 */
 .stats-row {
   margin-bottom: 20px;
+  flex-shrink: 0;
 }
 
 .stat-card {
@@ -415,6 +440,7 @@ onUnmounted(() => {
 /* 上传 */
 .upload-card {
   margin-bottom: 20px;
+  flex-shrink: 0;
 }
 
 .card-title {
@@ -457,6 +483,16 @@ onUnmounted(() => {
 
 .list-card {
   max-width: 100%;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.list-card :deep(.el-card__body) {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 /* 文档详情弹窗 - 分块预览 */

@@ -17,10 +17,13 @@ services:
       POSTGRES_PASSWORD: ${DB_PASSWORD:-wealth_prod_pwd}
       POSTGRES_DB: ${DB_NAME:-wealth_agent}
     ports:
-      - "${DB_EXPOSE:-5432}:5432"
+      - "${DB_EXPOSE:-5435}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
-      - ./backend/migrations:/docker-entrypoint-initdb.d
+      # 只挂载 db/init（数据库级初始化，如 pgvector 扩展）。
+      # 业务表由 backend entrypoint 通过 ORM create_all + 有序 migration 创建，
+      # 不再在 postgres 首次初始化阶段直接跑增量 migration（会引用不存在的 users 表）。
+      - ./db/init:/docker-entrypoint-initdb.d
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-wealth} -d ${DB_NAME:-wealth_agent}"]
       interval: 10s
@@ -36,7 +39,7 @@ services:
     restart: unless-stopped
     command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
     ports:
-      - "${REDIS_EXPOSE:-6379}:6379"
+      - "${REDIS_EXPOSE:-6381}:6379"
     volumes:
       - redisdata:/data
     healthcheck:
@@ -93,6 +96,9 @@ services:
       - hf_cache:/app/.cache/huggingface
       - ./knowledge_base:/app/knowledge_base:ro
       - backend_logs:/app/logs
+      - ./backend/app:/app/app
+      - ./backend/migrations:/app/migrations:ro
+      - ./backend/scripts:/app/scripts:ro
     healthcheck:
       test: ["CMD", "curl", "-f", "http://localhost:8000/api/health"]
       interval: 30s
@@ -142,6 +148,9 @@ services:
     volumes:
       - hf_cache:/app/.cache/huggingface
       - backend_logs:/app/logs
+      - ./backend/app:/app/app
+      - ./backend/migrations:/app/migrations:ro
+      - ./backend/scripts:/app/scripts:ro
     networks:
       - wealth_net
 
@@ -159,6 +168,9 @@ services:
       VITE_API_TARGET: http://backend:8000
     ports:
       - "${FRONTEND_PORT:-5173}:5173"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
     healthcheck:
       test: ["CMD", "node", "-e", "require('http').get('http://localhost:5173',function(r){process.exit(r.statusCode===200?0:1)})"]
       interval: 30s

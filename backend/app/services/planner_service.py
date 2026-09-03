@@ -7,8 +7,8 @@ import re
 
 import requests
 
-from app.core.config import settings
 from app.core.logger import get_logger
+from app.services.deepseek import chat_completion
 from app.services.prompt_service import DEFAULT_PROMPTS, get_active_prompt
 
 logger = get_logger(__name__)
@@ -16,24 +16,8 @@ logger = get_logger(__name__)
 
 def _call_deepseek_for_plan(messages: list[dict]) -> str:
     """调用 DeepSeek 获取规划响应。"""
-    payload = {
-        "model": settings.DEEPSEEK_MODEL,
-        "messages": messages,
-        "temperature": 0.1,   # 低温度确保稳定输出
-    }
     try:
-        response = requests.post(
-            f"{settings.DEEPSEEK_BASE_URL}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            proxies={"http": None, "https": None},
-            timeout=(10.0, 60.0),
-        )
-        response.raise_for_status()
-        data = response.json()
+        data = chat_completion(messages, temperature=0.1)
         content = data["choices"][0]["message"].get("content", "")
         usage = data.get("usage", {})
         logger.info("[planner] usage: %s", usage)
@@ -45,8 +29,8 @@ def _call_deepseek_for_plan(messages: list[dict]) -> str:
 
 def _build_tools_description() -> str:
     """构建工具描述文本（供 Planner 使用）。"""
-    from app.services.tools import tool_manager
-    schemas = tool_manager.get_planner_schemas()
+    from app.services.tools.lifecycle import get_active_planner_schemas
+    schemas = get_active_planner_schemas()
     lines = []
     for s in schemas:
         lines.append(f"- **{s['action']}**: {s['description']}")

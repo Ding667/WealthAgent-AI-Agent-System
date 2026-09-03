@@ -1,0 +1,3 @@
+# 测试依赖（运行 pytest 需要）
+# 用法：pip install -r requirements-dev.txt
+pytest==9.1.1

@@ -6,17 +6,24 @@ import os
 from pathlib import Path
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-# 确保 .env 文件中的值覆盖已有环境变量（用于本地开发场景）
-_ENV_FILE = Path(__file__).resolve().parent.parent.parent / ".env"
-if _ENV_FILE.exists():
-    with open(_ENV_FILE, encoding="utf-8") as _f:
+# Load the workspace env before backend/.env so a real local secret is not
+# silently replaced by the backend development placeholder. Explicit process
+# environment variables still win over both files.
+_ENV_FILES = [
+    Path(__file__).resolve().parents[3] / ".env",
+    Path(__file__).resolve().parent.parent.parent / ".env",
+]
+for _env_file in _ENV_FILES:
+    if not _env_file.exists():
+        continue
+    with open(_env_file, encoding="utf-8") as _f:
         for _line in _f:
             _line = _line.strip()
             if _line and not _line.startswith("#") and "=" in _line:
                 _key, _, _val = _line.partition("=")
                 _key = _key.strip()
                 _val = _val.strip().strip('"').strip("'")
-                if _key:
+                if _key and _key not in os.environ:
                     os.environ[_key] = _val
 
 

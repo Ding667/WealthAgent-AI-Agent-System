@@ -47,12 +47,8 @@ def security_logs(
     """
     uid = user_id if user_id > 0 else None
     result = PromptGuard.get_logs(user_id=uid, risk_type=risk_type or None,
+                                  risk_level=risk_level or None,
                                   page=page, page_size=page_size)
-
-    # 按风险等级筛选
-    if risk_level and result.get("logs"):
-        result["logs"] = [r for r in result["logs"] if r.get("risk_level") == risk_level]
-        result["total"] = len(result["logs"])
 
     logger.info("[security-api] logs query: page=%d type=%s level=%s uid=%s total=%d",
                 page, risk_type or "all", risk_level or "all", uid or "all",

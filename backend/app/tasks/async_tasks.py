@@ -14,6 +14,7 @@ from app.tasks.celery_app import celery_app
 from app.core.logger import get_logger
 from app.db.database import SessionLocal
 from app.db.models import AsyncTask
+from app.services.system_log_service import record_system_log
 
 logger = get_logger(__name__)
 
@@ -28,6 +29,7 @@ def _update_task_status(task_id: int, status: str, **kwargs):
     try:
         task = db.query(AsyncTask).filter(AsyncTask.id == task_id).first()
         if task:
+            previous_status = task.status
             task.status = status
             task.updated_at = datetime.now()
             if "output_data" in kwargs:
@@ -39,6 +41,31 @@ def _update_task_status(task_id: int, status: str, **kwargs):
             if status in ("success", "failed"):
                 task.completed_at = datetime.now()
                 task.progress = 100 if status == "success" else task.progress
+            if previous_status != status:
+                event_code = {
+                    "running": "task.started",
+                    "success": "task.completed",
+                    "failed": "task.failed",
+                }.get(status)
+                if event_code:
+                    record_system_log(
+                        category="task", event_code=event_code,
+                        message={
+                            "running": "异步任务开始",
+                            "success": "异步任务完成",
+                            "failed": "异步任务失败",
+                        }[status],
+                        status="success" if status == "success" else "failed" if status == "failed" else "started",
+                        severity="error" if status == "failed" else "info",
+                        detail={"task_type": task.task_type,
+                                "from_status": previous_status,
+                                "to_status": status,
+                                "progress": task.progress,
+                                "error_summary": str(task.error or "")[:300] if status == "failed" else None},
+                        actor_user_id=task.user_id, subject_user_id=task.user_id,
+                        resource_type="task", resource_id=task.id,
+                        db=db, commit=False,
+                    )
             db.commit()
     except Exception as e:
         logger.error("[celery] update_task_status failed: %s", e)
@@ -73,7 +100,11 @@ def async_agent_chat(self, task_id: int, user_id: int, query: str,
 
         _update_task_status(task_id, "running", progress=30)
 
-        result = agent_loop_with_rag(user_id=user_id, query=query)
+        request_id = str(getattr(self.request, "id", "") or "") or None
+        result = agent_loop_with_rag(
+            user_id=user_id, query=query, session_id=session_id,
+            request_id=request_id,
+        )
 
         _update_task_status(task_id, "running", progress=80)
 

@@ -4,18 +4,86 @@ agent_loop           — 纯工具调用（不含 RAG）
 agent_loop_with_rag  — 工具调用 + RAG 上下文融合（供 chat 使用）
 """
 import json
+import inspect
 import time
+from functools import wraps
 
 import requests
 
 from app.core.config import settings
 from app.core.logger import get_logger
-from app.services.tools import TOOL_DEFINITIONS, TOOL_REGISTRY, tool_manager
+from app.services.deepseek import chat_completion
+from app.services.tools import TOOL_DEFINITIONS
+from app.services.tools.lifecycle import get_active_tool_definitions
+from app.services.tools.execution_kernel import tool_execution_kernel
+from app.services.tools.calling_loop import run_tool_calling_loop
+from app.services.tools.execution_context import ExecutionContext
 from app.services.rag_service import build_context
 from app.services.prompt_service import DEFAULT_PROMPTS, get_active_prompt
-from app.services.security_service import check_tool_permission
+from app.services.system_log_service import record_system_log
 
 logger = get_logger(__name__)
+
+
+def _log_agent_request(func):
+    """为 Agent 入口记录开始、完成、失败和超时事件。"""
+    @wraps(func)
+    def wrapper(*args, **kwargs):
+        bound = inspect.signature(func).bind_partial(*args, **kwargs)
+        user_id = bound.arguments.get("user_id")
+        query = bound.arguments.get("query")
+        request_id = bound.arguments.get("request_id")
+        trace_id = bound.arguments.get("trace_id")
+        session_id = bound.arguments.get("session_id")
+        tenant_id = bound.arguments.get("tenant_id")
+        mode = bound.arguments.get("mode") or func.__name__.replace("agent_", "")
+        started = time.perf_counter()
+
+        def write(event_code, message, status, severity, *, detail=None, error_code=None):
+            record_system_log(
+                category="agent", event_code=event_code, message=message,
+                status=status, severity=severity, detail=detail,
+                actor_user_id=user_id, tenant_id=tenant_id,
+                resource_type="agent", resource_id=mode,
+                request_id=request_id, trace_id=trace_id, session_id=session_id,
+                duration_ms=int((time.perf_counter() - started) * 1000),
+                error_code=error_code,
+            )
+
+        write(
+            "agent.request.started", "Agent 请求开始", "started", "info",
+            detail={"query_length": len(query or ""), "mode": mode,
+                    "history_count": len(bound.arguments.get("history_messages") or [])},
+        )
+        try:
+            result = func(*args, **kwargs)
+        except (TimeoutError, requests.Timeout) as exc:
+            write(
+                "agent.request.timeout", "Agent 请求超时", "timeout", "error",
+                detail={"query_length": len(query or ""), "mode": mode,
+                        "error_summary": str(exc)[:300]},
+                error_code=type(exc).__name__,
+            )
+            raise
+        except Exception as exc:
+            write(
+                "agent.request.failed", "Agent 请求失败", "failed", "error",
+                detail={"query_length": len(query or ""), "mode": mode,
+                        "error_summary": str(exc)[:300]},
+                error_code=type(exc).__name__,
+            )
+            raise
+
+        usage = result.get("usage", {}) if isinstance(result, dict) else {}
+        write(
+            "agent.request.completed", "Agent 请求完成", "success", "info",
+            detail={"query_length": len(query or ""), "mode": mode,
+                    "tool_call_count": len(result.get("tool_calls", [])) if isinstance(result, dict) else 0,
+                    "total_tokens": usage.get("total_tokens", 0)},
+        )
+        return result
+
+    return wrapper
 
 
 def _call_deepseek(messages: list[dict], with_tools: bool = True) -> dict:
@@ -28,34 +96,18 @@ def _call_deepseek(messages: list[dict], with_tools: bool = True) -> dict:
     Returns:
         API 原始响应 JSON（choices/message/usage）
     """
-    payload = {
-        "model": settings.DEEPSEEK_MODEL,
-        "messages": messages,
-    }
-    if with_tools:
-        payload["tools"] = TOOL_DEFINITIONS
-
     logger.info("[agent] deepseek request: messages=%d tools=%s", len(messages), with_tools)
 
     try:
-        response = requests.post(
-            f"{settings.DEEPSEEK_BASE_URL}/chat/completions",
-            headers={
-                "Authorization": f"Bearer {settings.DEEPSEEK_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            json=payload,
-            proxies={"http": None, "https": None},
-            timeout=(10.0, 60.0),
-        )
-        response.raise_for_status()
+        tools = get_active_tool_definitions() if with_tools else None
+        result = chat_completion(messages, tools=tools)
     except requests.RequestException as e:
         logger.error("[agent] deepseek request failed: error=%s", e)
         try:
             from app.monitoring.metrics import track_llm
             track_llm(settings.DEEPSEEK_MODEL, "error")
         except Exception:
-            pass
+            logger.debug("track_llm failed", exc_info=True)
         raise
 
     # 成功
@@ -63,58 +115,9 @@ def _call_deepseek(messages: list[dict], with_tools: bool = True) -> dict:
         from app.monitoring.metrics import track_llm
         track_llm(settings.DEEPSEEK_MODEL, "success")
     except Exception:
-        pass
+        logger.debug("track_llm failed", exc_info=True)
 
-    return response.json()
-
-
-def _execute_tool(name: str, arguments: dict, user_level: str = "basic") -> dict:
-    """执行单个工具调用。
-
-    Args:
-        name:       工具函数名（必须在 TOOL_REGISTRY 中）
-        arguments:  工具参数（JSON 解析后的 dict）
-        user_level: 用户等级（用于权限检查）
-
-    Returns:
-        工具执行结果 dict，失败时返回 {"error": "..."}
-    """
-    # 安全: 权限检查
-    if not check_tool_permission(user_level, name):
-        logger.warning("[agent] tool permission denied: level=%s tool=%s", user_level, name)
-        return {"error": f"权限不足: 当前等级 {user_level} 无法使用工具 {name}"}
-
-    func = TOOL_REGISTRY.get(name)
-    if not func:
-        return {"error": f"未知工具: {name}"}
-
-    try:
-        logger.info("[agent] executing tool: %s args=%s", name, arguments)
-        result = func(**arguments)
-        logger.info("[agent] tool result: %s -> %s", name, json.dumps(result, ensure_ascii=False)[:120])
-        # 成功指标
-        try:
-            from app.monitoring.metrics import track_tool
-            track_tool(name, "success")
-        except Exception:
-            pass
-        return result
-    except TypeError as e:
-        # 参数错误指标
-        try:
-            from app.monitoring.metrics import track_tool
-            track_tool(name, "error")
-        except Exception:
-            pass
-        return {"error": f"参数错误: {e}"}
-    except Exception as e:
-        logger.error("[agent] tool execution failed: %s error=%s", name, e)
-        try:
-            from app.monitoring.metrics import track_tool
-            track_tool(name, "error")
-        except Exception:
-            pass
-        return {"error": str(e)}
+    return result
 
 
 def _agent_loop_core(
@@ -122,7 +125,10 @@ def _agent_loop_core(
     user_content: str,
     user_id: int,
     history_messages: list[dict] | None = None,
-    user_level: str = "basic",
+    user_level: str | None = None,
+    trace_id: int | None = None,
+    max_tool_rounds: int = 4,
+    max_tool_calls: int = 12,
 ) -> dict:
     """Agent 核心循环：给定 system prompt 和 user content，执行工具调用。
 
@@ -155,51 +161,17 @@ def _agent_loop_core(
 
     messages.append({"role": "user", "content": user_content})
 
-    resp1 = _call_deepseek(messages)
-    choice = resp1["choices"][0]
-    msg = choice["message"]
-    finish_reason = choice.get("finish_reason")
-    usage = resp1.get("usage", {})
-
-    tool_calls = []
-    total_usage = dict(usage)
-
-    if finish_reason == "tool_calls" or msg.get("tool_calls"):
-        raw_tool_calls = msg.get("tool_calls", [])
-        logger.info("[agent] detected %d tool call(s)", len(raw_tool_calls))
-
-        messages.append(msg)
-
-        for tc in raw_tool_calls:
-            tool_name = tc["function"]["name"]
-            try:
-                tool_args = json.loads(tc["function"]["arguments"])
-            except json.JSONDecodeError:
-                tool_args = {}
-
-            tool_args["user_id"] = user_id
-            tool_result = _execute_tool(tool_name, tool_args, user_level)
-            tool_calls.append({
-                "name": tool_name,
-                "args": tool_args,
-                "result": tool_result,
-            })
-
-            messages.append({
-                "role": "tool",
-                "tool_call_id": tc["id"],
-                "content": json.dumps(tool_result, ensure_ascii=False),
-            })
-
-        resp2 = _call_deepseek(messages)
-        choice2 = resp2["choices"][0]
-        final_content = choice2["message"].get("content", "")
-        usage2 = resp2.get("usage", {})
-
-        for k in ("prompt_tokens", "completion_tokens", "total_tokens"):
-            total_usage[k] = total_usage.get(k, 0) + usage2.get(k, 0)
-    else:
-        final_content = msg.get("content", "")
+    loop_result = run_tool_calling_loop(
+        messages, _call_deepseek, user_id=user_id, user_level=user_level,
+        trace_id=trace_id, mode="direct", max_rounds=max_tool_rounds,
+        max_calls=max_tool_calls,
+    )
+    tool_calls = loop_result["tool_calls"]
+    total_usage = loop_result["usage"]
+    final_message = loop_result["response"]["choices"][0]["message"]
+    final_content = final_message.get("content", "")
+    if loop_result.get("limit_reached") and not final_content:
+        final_content = "工具调用轮数或次数已达到上限，请稍后重试。"
 
     logger.info("[agent] loop core end: tool_calls=%d answer_len=%d tokens=%s",
                 len(tool_calls), len(final_content), total_usage)
@@ -211,19 +183,104 @@ def _agent_loop_core(
     }
 
 
-def agent_loop(user_id: int, query: str) -> dict:
-    """Agent 主循环：纯工具调用（不含 RAG 上下文）。
+_AGENT_RAG_PROMPT_SUFFIX = """## 回答规则（严格遵守）
 
-    供单独测试工具调用逻辑使用。
+### 知识库优先
+- **必须优先参考**下方的「知识库参考」来提供专业知识，确保回答有据可依
+- 回答中引用的概念、数据、方法必须来源于知识库，不得凭空编造
+
+### 工具使用
+- 当用户描述自身投资情况（年龄、期限、偏好）时，调用 risk_analysis 工具
+- 当用户提供资产配置比例时，调用 portfolio_analysis 工具
+- 当需要查询金融概念或专业知识时，调用 knowledge_search 工具
+- 如果问题涉及基金风险、基金信息、收益计算，使用对应工具
+- 获取工具结果后，用自然语言向用户解释
+- 工具结果优先于猜测
+
+### 无法回答时
+- 如果知识库和工具都无法回答，请明确告知用户："抱歉，知识库中暂无相关信息，建议咨询专业投资顾问"
+- **严禁编造任何金融数据、概念或建议**
+
+### 回答格式
+- 用中文回复，分点说明，简洁准确
+- 区分知识解释和投资建议：知识库内容仅用于解释概念和分析方法，不构成投资建议
+- 如涉及投资建议，必须在末尾添加风险提示
+
+### 禁止行为
+- **禁止编造金融数据**：所有数据必须来自工具结果或知识库参考
+- **禁止猜测**：不确定时明确说明，不要猜测
+- **禁止以知识库内容充当投资建议**：知识库只提供知识参考，不提供投资决策
+"""
+
+
+def build_rag_prompt(
+    user_id: int,
+    query: str,
+    history_messages: list[dict] | None = None,
+    *,
+    request_id: str | None = None,
+    trace_id: int | None = None,
+    session_id: int | None = None,
+    tenant_id: int | None = None,
+) -> dict:
+    """构建 RAG 上下文 + Agent system prompt + messages（chat / chat_stream 共用）。
+
+    Returns:
+        {system_prompt, user_content, messages, knowledge_chunks, rag}
     """
-    return _agent_loop_core(
-        system_prompt=get_active_prompt("agent_tool") or DEFAULT_PROMPTS["agent_tool"]["system_prompt"],
-        user_content=query,
-        user_id=user_id,
+    try:
+        rag = build_context(user_id=user_id, query=query, request_id=request_id,
+                            trace_id=trace_id, session_id=session_id, tenant_id=tenant_id)
+    except Exception as e:
+        # RAG/embedding 外部模型不可用时降级为无上下文，不中断聊天主链路
+        logger.warning("[agent] rag unavailable, continuing without context: %s", e)
+        rag = {"memory_context": [], "knowledge_context": []}
+
+    if rag["memory_context"]:
+        memory_block = "\n".join(f"- {t}" for t in rag["memory_context"])
+    else:
+        memory_block = "（暂无）"
+
+    knowledge_chunks = [c for c in rag["knowledge_context"] if c["score"] > 0.5]
+    if knowledge_chunks:
+        knowledge_block = "\n".join(
+            f"- [{c['score']:.2f}] {c['content']}" for c in knowledge_chunks
+        )
+    else:
+        knowledge_block = "（暂无相关参考）"
+
+    agent_tool_prompt = get_active_prompt("agent_tool") or DEFAULT_PROMPTS["agent_tool"]["system_prompt"]
+    system_prompt = f"{agent_tool_prompt}\n\n{_AGENT_RAG_PROMPT_SUFFIX}"
+
+    user_content = (
+        f"## 用户长期信息\n{memory_block}\n\n"
+        f"## 知识库参考\n{knowledge_block}\n\n"
+        f"## 用户问题\n{query}"
     )
 
+    messages = [{"role": "system", "content": system_prompt}]
+    if history_messages:
+        messages.append({
+            "role": "system",
+            "content": "以下是你们之前的历史对话，请参考历史上下文来理解用户当前的问题：",
+        })
+        messages.extend(history_messages)
+    messages.append({"role": "user", "content": user_content})
 
-def agent_loop_with_rag(user_id: int, query: str, history_messages: list[dict] | None = None, user_level: str = "basic") -> dict:
+    return {
+        "system_prompt": system_prompt,
+        "user_content": user_content,
+        "messages": messages,
+        "knowledge_chunks": knowledge_chunks,
+        "rag": rag,
+    }
+
+
+@_log_agent_request
+def agent_loop_with_rag(user_id: int, query: str, history_messages: list[dict] | None = None,
+                        user_level: str | None = None, trace_id: int | None = None,
+                        request_id: str | None = None, session_id: int | None = None,
+                        tenant_id: int | None = None) -> dict:
     """Agent + RAG 融合循环：Memory + 知识库 + 工具调用 + 历史对话。
 
     供 chat.py / chat_stream.py 使用，一站完成：
@@ -242,71 +299,25 @@ def agent_loop_with_rag(user_id: int, query: str, history_messages: list[dict] |
     logger.info("[agent] loop_with_rag start: user_id=%d query=%s history=%d",
                 user_id, query[:60], len(history_messages or []))
 
-    # ---- 1. 构建 RAG 上下文 ----
-    rag = build_context(user_id=user_id, query=query)
+    ctx = build_rag_prompt(user_id, query, history_messages,
+                           request_id=request_id, trace_id=trace_id,
+                           session_id=session_id, tenant_id=tenant_id)
+    knowledge_chunks = ctx["knowledge_chunks"]
 
     # RAG 指标
     try:
         from app.monitoring.metrics import track_rag
-        knowledge_chunks_for_metric = [c for c in rag["knowledge_context"] if c["score"] > 0.5]
-        track_rag(has_results=len(knowledge_chunks_for_metric) > 0)
+        track_rag(has_results=len(knowledge_chunks) > 0)
     except Exception:
-        pass
-
-    # 用户长期信息
-    if rag["memory_context"]:
-        memory_block = "\n".join(f"- {t}" for t in rag["memory_context"])
-    else:
-        memory_block = "（暂无）"
-
-    # 知识库参考（score > 0.5）
-    knowledge_chunks = [c for c in rag["knowledge_context"] if c["score"] > 0.5]
-    if knowledge_chunks:
-        knowledge_block = "\n".join(
-            f"- [{c['score']:.2f}] {c['content']}" for c in knowledge_chunks
-        )
-    else:
-        knowledge_block = "（暂无相关参考）"
-
-    # ---- 2. 构造融合 system prompt ----
-    agent_tool_prompt = get_active_prompt("agent_tool") or DEFAULT_PROMPTS["agent_tool"]
-    system_prompt = f"""{agent_tool_prompt}
-
-## 回答规则（严格遵守）
-
-### 知识库优先
-- **必须优先参考**下方的「知识库参考」来提供专业知识，确保回答有据可依
-- 回答中引用的概念、数据、方法必须来源于知识库，不得凭空编造
-- 如果问题涉及基金风险、基金信息、收益计算，使用对应工具
-
-### 无法回答时
-- 如果知识库和工具都无法回答，请明确告知用户："抱歉，知识库中暂无相关信息，建议咨询专业投资顾问"
-- **严禁编造任何金融数据、概念或建议**
-
-### 回答格式
-- 用中文回复，分点说明，简洁准确
-- 获取工具结果后，用自然语言向用户解释
-- 区分知识解释和投资建议：知识库内容仅用于解释概念和分析方法，不构成投资建议
-- 如涉及投资建议，必须在末尾添加风险提示
-
-### 禁止行为
-- **禁止编造金融数据**：所有数据必须来自工具结果或知识库参考
-- **禁止猜测**：不确定时明确说明，不要猜测
-- **禁止以知识库内容充当投资建议**：知识库只提供知识参考，不提供投资决策
-"""
-
-    user_content = (
-        f"## 用户长期信息\n{memory_block}\n\n"
-        f"## 知识库参考\n{knowledge_block}\n\n"
-        f"## 用户问题\n{query}"
-    )
+        logger.debug("track_rag failed", exc_info=True)
 
     result = _agent_loop_core(
-        system_prompt=system_prompt,
-        user_content=user_content,
+        system_prompt=ctx["system_prompt"],
+        user_content=ctx["user_content"],
         user_id=user_id,
         history_messages=history_messages,
         user_level=user_level,
+        trace_id=trace_id,
     )
     result["knowledge_chunks"] = len(knowledge_chunks)
     result["knowledge_scores"] = [round(c["score"], 2) for c in knowledge_chunks]
@@ -322,169 +333,7 @@ def agent_loop_with_rag(user_id: int, query: str, history_messages: list[dict] |
     return result
 
 
-def agent_plan_loop(
-    user_id: int, query: str, history_messages: list[dict] | None = None
-) -> dict:
-    """Agent Planning 循环：规划 → 逐步执行工具 → 综合回答。
-
-    流程：
-        1. planner_service.plan_task(query) → 生成任务计划
-        2. 如果无计划（简单对话），直接使用 agent_loop_with_rag
-        3. 按计划逐步执行工具，收集结果
-        4. 将所有结果发送给 DeepSeek，综合作答
-
-    Args:
-        user_id:          用户 ID
-        query:            用户问题
-        history_messages: 历史对话消息列表
-
-    Returns:
-        {
-            answer: str,
-            plan: [...],          # 任务计划
-            step_results: [...],   # 每步执行结果
-            usage: dict,           # token 用量
-            mode: "planning" | "direct"
-        }
-    """
-    from app.services.planner_service import plan_task
-
-    logger.info("[agent] plan_loop start: user_id=%d query=%s", user_id, query[:60])
-
-    # ---- 1. 规划 ----
-    plan = plan_task(query)
-
-    if not plan:
-        # 简单任务或无工具需求 → 回退到 RAG 模式
-        logger.info("[agent] plan_loop empty plan → fallback to RAG mode")
-        result = agent_loop_with_rag(user_id, query, history_messages)
-        result["plan"] = []
-        result["step_results"] = []
-        result["mode"] = "direct"
-        return result
-
-    logger.info("[agent] plan_loop plan: %d step(s)", len(plan))
-    for s in plan:
-        logger.info("[agent]   step %d: %s(%s)", s["step"], s["action"], s["args"])
-
-    # ---- 2. 逐步执行 ----
-    step_results = []
-    for step in plan:
-        action = step["action"]
-        args = step.get("args", {})
-        step_num = step["step"]
-
-        logger.info("[agent] plan_loop step %d/%d: %s", step_num, len(plan), action)
-
-        try:
-            result = tool_manager.execute(action, **args)
-        except Exception as e:
-            result = {"error": str(e)}
-
-        step_results.append({
-            "step": step_num,
-            "action": action,
-            "args": args,
-            "result": result,
-        })
-
-    # ---- 3. 构建 RAG 上下文 + 综合回答 ----
-    rag = build_context(user_id=user_id, query=query)
-
-    if rag["memory_context"]:
-        memory_block = "\n".join(f"- {t}" for t in rag["memory_context"])
-    else:
-        memory_block = "（暂无）"
-
-    knowledge_chunks = [c for c in rag["knowledge_context"] if c["score"] > 0.5]
-    if knowledge_chunks:
-        knowledge_block = "\n".join(
-            f"- [{c['score']:.2f}] {c['content']}" for c in knowledge_chunks
-        )
-    else:
-        knowledge_block = "（暂无相关参考）"
-
-    # 构建工具执行结果摘要
-    tool_results_text_parts = []
-    for sr in step_results:
-        import json
-        result_preview = json.dumps(sr["result"], ensure_ascii=False)
-        if len(result_preview) > 400:
-            result_preview = result_preview[:400] + "..."
-        tool_results_text_parts.append(
-            f"### 步骤 {sr['step']}: {sr['action']}\n"
-            f"参数: {json.dumps(sr['args'], ensure_ascii=False)}\n"
-            f"结果: {result_preview}"
-        )
-    tool_results_text = "\n\n".join(tool_results_text_parts)
-
-    synthesis_base = get_active_prompt("agent_synthesis") or DEFAULT_PROMPTS["agent_synthesis"]
-    synthesis_system = f"""{synthesis_base}
-
-回答规则：
-- **知识库优先**：优先参考「知识库参考」中的专业知识来回答问题，确保回答有据可依
-- 综合所有步骤的执行结果，不要遗漏任何关键数据
-- 用自然语言组织回答，分点说明，让用户容易理解
-- 如果某步骤失败，如实说明，不要编造数据
-
-重要约束：
-- **禁止编造金融数据**：所有数据必须来自工具执行结果或知识库参考
-- **不确定时明确说明**：如果知识库和工具结果都无法回答，请告知用户
-- **区分知识解释和投资建议**：知识库内容仅用于解释概念和分析方法，不构成投资建议
-- **投资建议必须加风险提示**：如果涉及投资建议，必须在末尾添加风险提示
-"""
-
-    synthesis_user = f"""## 用户长期信息
-{memory_block}
-
-## 知识库参考
-{knowledge_block}
-
-## 原始问题
-{query}
-
-## 任务计划和执行结果
-{tool_results_text}
-
-请综合以上信息，给出完整的回答。"""
-
-    # 构建消息列表
-    messages = [
-        {"role": "system", "content": synthesis_system},
-    ]
-    if history_messages:
-        messages.append({
-            "role": "system",
-            "content": "以下是你们之前的历史对话，请参考历史上下文来理解用户当前的问题：",
-        })
-        messages.extend(history_messages)
-    messages.append({"role": "user", "content": synthesis_user})
-
-    # 调用 DeepSeek 综合回答（此时不带 tools，直接回答）
-    synth_resp = _call_deepseek(messages, with_tools=False)
-    final_answer = synth_resp["choices"][0]["message"].get("content", "")
-    synth_usage = synth_resp.get("usage", {})
-
-    logger.info("[agent] plan_loop end: steps=%d answer_len=%d",
-                len(step_results), len(final_answer))
-
-    # 指标: planning 模式
-    try:
-        from app.monitoring.metrics import track_agent, track_token
-        track_agent(mode="planning", status="success")
-        track_token(model=settings.DEEPSEEK_MODEL, usage=synth_usage)
-    except Exception:
-        pass
-
-    return {
-        "answer": final_answer,
-        "plan": plan,
-        "step_results": step_results,
-        "usage": synth_usage,
-        "mode": "planning",
-    }
-
-
+@_log_agent_request
 def agent_reflection_loop(
     user_id: int, query: str, history_messages: list[dict] | None = None
 ) -> dict:
@@ -567,7 +416,7 @@ def agent_reflection_loop(
             track_agent(mode="direct", status="success")
             track_token(model=settings.DEEPSEEK_MODEL, usage=result.get("usage", {}))
         except Exception:
-            pass
+            logger.debug("track_agent/track_token failed", exc_info=True)
         return result
 
     logger.info("[agent] reflection_loop plan: %d step(s)", len(plan))
@@ -584,7 +433,11 @@ def agent_reflection_loop(
 
         t_tool_start = time.time()
         try:
-            result = tool_manager.execute(action, **args)
+            result = tool_execution_kernel.execute(
+                action, args,
+                context=ExecutionContext(user_id=user_id, trace_id=trace_id,
+                                         mode="reflection")
+            )
         except Exception as e:
             result = {"error": str(e)}
         t_tool_ms = int((time.time() - t_tool_start) * 1000)
@@ -740,7 +593,7 @@ def agent_reflection_loop(
             from app.monitoring.metrics import track_reflection
             track_reflection(approved=reflection["approved"])
         except Exception:
-            pass
+            logger.debug("track_reflection failed", exc_info=True)
 
         logger.info("[agent] reflection: score=%d approved=%s",
                     reflection["score"], reflection["approved"])
@@ -809,7 +662,7 @@ def agent_reflection_loop(
         track_agent(mode="reflection", status="success")
         track_token(model=settings.DEEPSEEK_MODEL, usage=total_usage)
     except Exception:
-        pass
+        logger.debug("track_agent/track_token failed", exc_info=True)
 
     # ---- 自动评测（同步，失败不影响返回）----
     try:

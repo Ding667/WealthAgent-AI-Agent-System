@@ -12,6 +12,7 @@ class ChatOut(BaseModel):
     rag_sources: list[dict] = []
     memory_saved: bool
     memory_status: str
+    financial_capture: dict | None = None
 
 
 class HistoryOut(BaseModel):

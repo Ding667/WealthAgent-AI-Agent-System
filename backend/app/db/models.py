@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Float, Boolean, LargeBinary
+from sqlalchemy import Column, Integer, String, Text, DateTime, ForeignKey, Float, Numeric, Boolean, LargeBinary
 from sqlalchemy.dialects.postgresql import ARRAY, JSON
 from sqlalchemy.orm import relationship
 from datetime import datetime
@@ -78,6 +78,60 @@ class ChatHistory(Base):
     )
 
     user = relationship("User", back_populates="chats")
+
+
+class FinancialAsset(Base):
+    __tablename__ = "financial_assets"
+    id = Column(Integer, primary_key=True)
+    user_id_fk = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(255), nullable=False)
+    asset_type = Column(String(50), default="other")
+    amount = Column(Numeric(18, 2), nullable=False, default=0)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class FinancialHolding(Base):
+    __tablename__ = "financial_holdings"
+    id = Column(Integer, primary_key=True)
+    user_id_fk = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(255), nullable=False)
+    quantity = Column(Float, default=0)
+    market_value = Column(Numeric(18, 2), nullable=False, default=0)
+    risk_level = Column(String(30), nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class FinancialCashflow(Base):
+    __tablename__ = "financial_cashflows"
+    id = Column(Integer, primary_key=True)
+    user_id_fk = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    category = Column(String(100), nullable=False)
+    amount = Column(Numeric(18, 2), nullable=False, default=0)
+    flow_type = Column(String(20), nullable=False, comment="income / expense")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class FinancialGoal(Base):
+    __tablename__ = "financial_goals"
+    id = Column(Integer, primary_key=True)
+    user_id_fk = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    name = Column(String(255), nullable=False)
+    target_amount = Column(Numeric(18, 2), nullable=False, default=0)
+    current_amount = Column(Numeric(18, 2), nullable=False, default=0)
+    target_date = Column(DateTime, nullable=True)
+    status = Column(String(30), default="active")
+    created_at = Column(DateTime, default=datetime.now)
+
+
+class FinancialDataCapture(Base):
+    """聊天提取出的财务数据待确认记录。"""
+    __tablename__ = "financial_data_captures"
+    id = Column(Integer, primary_key=True)
+    user_id_fk = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    data_json = Column(JSON, nullable=False, default=dict)
+    status = Column(String(20), nullable=False, default="pending")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
 
 
 class Memory(Base):
@@ -574,6 +628,16 @@ class AgentFeedbackReport(Base):
     )
 
     user = relationship("User")
+
+
+class FinancialAnalysisReport(Base):
+    """用户财务分析报告快照。"""
+    __tablename__ = "financial_analysis_reports"
+    id = Column(Integer, primary_key=True)
+    user_id_fk = Column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    query = Column(Text, nullable=False)
+    report_json = Column(JSON, nullable=False, default=dict)
+    created_at = Column(DateTime, default=datetime.now)
 
 
 class PromptTemplate(Base):
@@ -1284,6 +1348,77 @@ class AsyncTask(Base):
     )
 
     user = relationship("User")
+
+
+class CustomToolConfig(Base):
+    """管理后台创建的自定义 Tool 配置。"""
+
+    __tablename__ = "custom_tool_configs"
+
+    id = Column(Integer, primary_key=True)
+    name = Column(String(100), unique=True, nullable=False)
+    display_name = Column(String(100), nullable=False)
+    description = Column(Text, nullable=False)
+    parameters = Column(JSON, nullable=False, default=list)
+    webhook_url = Column(String(500), nullable=True)
+    tags = Column(JSON, nullable=False, default=list)
+    status = Column(String(20), nullable=False, default="active")
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+
+class ToolStatusOverride(Base):
+    """内置 Tool 的全局生命周期状态覆盖。"""
+
+    __tablename__ = "tool_status_overrides"
+
+    id = Column(Integer, primary_key=True)
+    tool_name = Column(String(100), unique=True, nullable=False)
+    status = Column(String(20), nullable=False, default="active")
+    updated_by = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    deleted_at = Column(DateTime, nullable=True)
+    created_at = Column(DateTime, default=datetime.now)
+    updated_at = Column(DateTime, default=datetime.now, onupdate=datetime.now)
+
+    updater = relationship("User", foreign_keys=[updated_by])
+
+
+class SystemLog(Base):
+    """统一系统事件日志：面向管理后台查询和审计。"""
+
+    __tablename__ = "system_logs"
+
+    id = Column(Integer, primary_key=True)
+    occurred_at = Column(DateTime, default=datetime.now, nullable=False, comment="事件发生时间")
+    category = Column(String(30), nullable=False,
+                      comment="日志分类: access/auth/admin/security/agent/tool/rag/task/system/error")
+    event_code = Column(String(100), nullable=False, comment="稳定的事件代码")
+    severity = Column(String(10), nullable=False, default="info",
+                      comment="严重级别: info/warning/error/critical")
+    status = Column(String(20), nullable=False, default="success",
+                    comment="结果状态: started/success/failed/rejected/timeout/partial")
+    message = Column(String(500), nullable=False, comment="管理员可读的简短说明")
+    detail = Column(JSON, nullable=True, comment="脱敏后的结构化详情 JSON")
+    actor_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    actor_username_snapshot = Column(String(100), nullable=True)
+    subject_user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id", ondelete="SET NULL"), nullable=True)
+    resource_type = Column(String(50), nullable=True)
+    resource_id = Column(String(255), nullable=True)
+    request_id = Column(String(64), nullable=True)
+    trace_id = Column(String(64), nullable=True)
+    session_id = Column(String(64), nullable=True)
+    http_method = Column(String(10), nullable=True)
+    http_path = Column(String(500), nullable=True)
+    ip_address = Column(String(64), nullable=True)
+    user_agent = Column(String(500), nullable=True)
+    duration_ms = Column(Integer, nullable=True)
+    error_code = Column(String(100), nullable=True)
+    created_at = Column(DateTime, default=datetime.now, nullable=False)
+
+    actor = relationship("User", foreign_keys=[actor_user_id])
+    subject_user = relationship("User", foreign_keys=[subject_user_id])
+    tenant = relationship("Tenant")
 
 
 class SecurityLog(Base):

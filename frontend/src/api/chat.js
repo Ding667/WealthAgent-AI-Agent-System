@@ -42,6 +42,18 @@ chatHttp.interceptors.request.use((config) => {
   return config
 })
 
+// 401 未认证时清除过期 token 并跳转登录页
+chatHttp.interceptors.response.use(
+  response => response,
+  error => {
+    if (error.response?.status === 401) {
+      clearToken()
+      window.location.hash = '#/login'
+    }
+    return Promise.reject(error)
+  },
+)
+
 // ---- 认证 ----
 
 /** 登录获取 token */
@@ -67,13 +79,18 @@ export async function register(username, password) {
 
 /** 获取会话列表 */
 export async function getSessions() {
-  const res = await chatHttp.get('/conversations')
+  const res = await chatHttp.get('/conversations', {
+    headers: { Authorization: `Bearer ${getToken()}` },
+  })
   return res.data
 }
 
 /** 创建新会话 */
 export async function createSession(title = '新对话') {
-  const res = await chatHttp.post('/conversations', { title })
+  const res = await chatHttp.post('/conversations', null, {
+    params: { title },
+    headers: { Authorization: `Bearer ${getToken()}` },
+  })
   return res.data
 }
 
@@ -164,6 +181,9 @@ export function chatStream(message, sessionId, callbacks = {}) {
             } else if (currentEvent === 'tool_call') {
               callbacks.onToolCall?.(parsed)
               currentEvent = ''
+            } else if (currentEvent === 'session_title') {
+              callbacks.onSessionTitle?.(parsed)
+              currentEvent = ''
             } else if (currentEvent === 'rag_sources') {
               callbacks.onSources?.(parsed.sources || [])
               currentEvent = ''
@@ -192,4 +212,8 @@ export function chatStream(message, sessionId, callbacks = {}) {
   })
 
   return () => controller.abort()
+}
+
+export function submitChatFeedback(traceId, rating, comment = '') {
+  return chatHttp.post(`/chat/${traceId}/feedback`, null, { params: { rating, comment } })
 }

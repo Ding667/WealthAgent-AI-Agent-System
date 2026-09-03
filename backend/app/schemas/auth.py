@@ -1,5 +1,5 @@
 """Auth 相关 Pydantic schema。"""
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class AuthRequest(BaseModel):
@@ -12,6 +12,7 @@ class UserBrief(BaseModel):
     """用户简要信息（嵌套在 token 响应中）。"""
     id: int
     username: str
+    roles: list[str] = Field(default_factory=list)
 
     model_config = {"from_attributes": True}
 

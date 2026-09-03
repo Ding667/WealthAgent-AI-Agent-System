@@ -18,7 +18,10 @@ if "hf-mirror.com" in _HF_ENDPOINT:
     logger.warning("[embedding] disabled hf-mirror.com (incompatible with huggingface_hub), using default endpoint")
 
 import numpy as np
-from sentence_transformers import SentenceTransformer
+try:
+    from sentence_transformers import SentenceTransformer
+except ImportError:  # optional for chat-only deployments without local RAG
+    SentenceTransformer = None  # type: ignore[assignment,misc]
 
 from app.core.logger import get_logger
 
@@ -31,17 +34,50 @@ _EMBEDDING_DIM = 512  # bge-small-zh-v1.5 输出维度
 # ---- 懒加载 + 线程安全 ----
 _model: Optional[SentenceTransformer] = None
 _model_lock = threading.Lock()
+_model_unavailable = False
+
+
+def _model_is_cached() -> bool:
+    """Only attempt local model loading unless the caller explicitly preloads it.
+
+    A chat request must not block on Hugging Face retries. The deployment image
+    may mount the model cache; when it does not, vector search can safely use
+    the zero-vector fallback until an administrator prepares the cache.
+    """
+    try:
+        from huggingface_hub import try_to_load_from_cache
+        cached = try_to_load_from_cache(_MODEL_NAME, "modules.json")
+        return bool(cached)
+    except Exception:
+        return False
 
 
 def _get_model() -> SentenceTransformer:
     """懒加载 sentence-transformers 模型（线程安全）。"""
-    global _model
+    global _model, _model_unavailable
+    if _model_unavailable or SentenceTransformer is None:
+        if SentenceTransformer is None and not _model_unavailable:
+            logger.warning("[embedding] sentence-transformers is not installed; using zero-vector fallback")
+            _model_unavailable = True
+        return None  # type: ignore[return-value]
     if _model is None:
         with _model_lock:
             if _model is None:
-                logger.info("[embedding] loading model: %s", _MODEL_NAME)
-                _model = SentenceTransformer(_MODEL_NAME)
-                logger.info("[embedding] model loaded, dim=%d", _model.get_embedding_dimension())
+                try:
+                    logger.info("[embedding] loading model: %s", _MODEL_NAME)
+                    if not _model_is_cached():
+                        _model_unavailable = True
+                        logger.warning("[embedding] model is not cached; using zero-vector fallback")
+                        return None  # type: ignore[return-value]
+                    _model = SentenceTransformer(_MODEL_NAME, local_files_only=True)
+                    # sentence-transformers 5.x renamed this accessor.
+                    dim_getter = getattr(_model, "get_sentence_embedding_dimension", None)
+                    model_dim = dim_getter() if dim_getter else _EMBEDDING_DIM
+                    logger.info("[embedding] model loaded, dim=%d", model_dim)
+                except Exception as exc:
+                    _model_unavailable = True
+                    logger.warning("[embedding] model unavailable; using zero-vector fallback: %s", exc)
+                    return None  # type: ignore[return-value]
     return _model
 
 
@@ -55,6 +91,8 @@ def create_embedding(text: str) -> list[float]:
         512 维 float 列表，可直接存入 PostgreSQL double precision[]
     """
     model = _get_model()
+    if model is None:
+        return [0.0] * _EMBEDDING_DIM
     # normalize_embeddings=True 保证余弦相似度计算有效
     vec: np.ndarray = model.encode(text, normalize_embeddings=True)
     return vec.tolist()
@@ -72,6 +110,8 @@ def batch_embedding(texts: list[str]) -> list[list[float]]:
     if not texts:
         return []
     model = _get_model()
+    if model is None:
+        return [[0.0] * _EMBEDDING_DIM for _ in texts]
     vecs: np.ndarray = model.encode(texts, normalize_embeddings=True, show_progress_bar=False)
     return vecs.tolist()
 
