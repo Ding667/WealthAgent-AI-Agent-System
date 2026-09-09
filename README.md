@@ -1,6 +1,6 @@
 # WealthAgent
 
-基于 RAG + Agent + Tool Calling 的智能财富管理助手系统。
+基于 RAG + Agent + Tool Calling 的智能财富管理助手系统，支持用户端与管理员端双界面。
 
 ## 核心技术
 
@@ -8,18 +8,22 @@
 |------|------|
 | Agent Architecture | 自研 Agent 引擎，Direct / Planning / Reflection 三种执行模式 |
 | RAG Knowledge Base | PostgreSQL + pgvector 向量检索 + MMR 多样性重排 |
-| Tool Calling | 6 个金融工具，基于 DeepSeek Function Calling |
+| Tool Calling | 7 个内置金融工具 + 用户自定义工具，基于 DeepSeek Function Calling |
 | FastAPI Backend | Python 异步后端，SQLAlchemy ORM，Celery 任务队列 |
 | Vue3 Frontend | Element Plus UI，SSE 流式对话，ECharts 可视化 |
-| Docker Deployment | 8 服务编排，Nginx 反向代理，Prometheus 监控 |
+| Docker Deployment | 8 服务编排，Nginx 反向代理，Prometheus + Grafana 监控 |
+| 权限体系 | JWT 认证 + 用户/管理员角色隔离，双端独立界面 |
 
 ## 核心功能
 
 - **智能对话**：SSE 流式输出，Agent 自主决策工具调用，RAG 知识来源标注
-- **Agent 执行追踪**：完整记录每一步决策（类型、工具、输入输出、耗时、状态）
-- **知识库管理**：PDF / Markdown / TXT 上传，异步解析分块向量化
-- **金融工具调用**：基金查询、风险分析、资产配置、收益计算
+- **知识库管理**：PDF / Markdown / TXT / DOCX 上传，异步解析分块向量化
+- **金融工具调用**：基金查询、风险分析、资产配置、收益计算、财务数据查询
+- **用户自定义工具**：支持用户创建、启用/禁用自定义工具
+- **财务报告**：多维度财务数据可视化，资产配置分析和收益测算
+- **AI 记忆**：长期记忆管理，记录用户偏好和关键信息
 - **自动评测**：四维评分（准确性、相关性、安全性、工具使用合理性）
+- **管理员后台**：运营仪表盘、用户管理、API Key 管理、RAG 全局管理、工具管理、系统日志
 
 ## Architecture
 
@@ -32,8 +36,7 @@ flowchart TD
     D --> F[LLM Reasoning]
     E --> F
     F --> G[Response]
-    G --> H[Trace 记录]
-    G --> I[Evaluation 评测]
+    G --> H[Evaluation 评测]
 ```
 
 ### 为什么这是 Agent 而不是 Chatbot
@@ -42,35 +45,69 @@ flowchart TD
 |------|-------------|-------------|
 | 决策方式 | 单轮问答 | LLM 自主判断调用哪些工具 |
 | 知识来源 | 仅模型参数 | RAG 知识库 + 工具实时数据 |
-| 执行过程 | 不可见 | 完整 Trace 链路追踪 |
+| 执行过程 | 不可见 | 工具调用过程可视化 |
 | 纠错能力 | 无 | Reflection 模式自我审查 |
 | 评测体系 | 无 | 四维自动评测 + 人工反馈 |
 
 ## System Screenshots
 
-### Chat Interface
+### 用户界面
+
+#### 智能对话
 
 支持 Agent 智能问答，展示工具调用过程和知识来源标注。
 
 <img src="docs/images/chat.png" width="850">
 
-### Agent Trace
+#### 财富总览
 
-完整记录 Agent 执行链路：步骤类型、工具名称、输入输出、耗时。
+系统概览：对话统计、Agent 调用分布、评测趋势。
 
-<img src="docs/images/agent_trace.png" width="850">
+<img src="docs/images/dashboard.png" width="850">
 
-### Knowledge Base
+#### 财务报告
+
+多维度财务数据可视化，支持资产配置分析和收益测算。
+
+<img src="docs/images/financial_reports.png" width="850">
+
+#### 知识库管理
 
 文档上传、异步解析、分块 Embedding、向量存储、状态追踪。
 
 <img src="docs/images/knowledge.png" width="850">
 
-### Dashboard
+#### AI 记忆
 
-系统概览：对话统计、Agent 调用分布、评测趋势。
+长期记忆管理，记录用户偏好和关键信息，实现个性化服务。
 
-<img src="docs/images/dashboard.png" width="850">
+<img src="docs/images/memory.png" width="850">
+
+#### 我的工具
+
+自定义工具管理，支持工具启用/禁用和参数配置。
+
+<img src="docs/images/my_tools.png" width="850">
+
+### 管理员界面
+
+#### 运营仪表盘
+
+全局数据监控：用户统计、对话量、工具调用频次、系统健康度。
+
+<img src="docs/images/admin_dashboard.png" width="850">
+
+#### 用户管理
+
+用户列表、角色权限管理、账号状态控制。
+
+<img src="docs/images/admin_users.png" width="850">
+
+#### 系统日志
+
+操作日志审计、异常监控、系统行为追踪。
+
+<img src="docs/images/admin_logs.png" width="850">
 
 ## 技术栈
 
@@ -88,16 +125,22 @@ flowchart TD
 
 ```
 WealthAgent/
-├── frontend/                # Vue3 前端（6 个页面）
-├── backend/                 # FastAPI 后端
-│   ├── app/
-│   │   ├── api/routes/      # 18 个 API 路由模块
-│   │   ├── services/        # Agent / RAG / 工具 / Prompt 服务
-│   │   ├── core/            # 配置 / 安全 / 日志
-│   │   ├── db/              # 28 张数据表（ORM 模型）
-│   │   └── tasks/           # Celery 异步任务
-│   └── tests/               # 29 个测试脚本
-├── knowledge_base/          # 内置知识库（32 篇金融文档）
+├── frontend/                # Vue3 前端（用户端 7 页面 + 管理员端 6 页面）
+│   └── src/
+│       ├── views/           # 用户页面：Dashboard / Chat / Knowledge / Reports / Memory / Tools / History
+│       ├── views/admin/     # 管理页面：Dashboard / Users / ApiKeys / Rag / Tools / Logs
+│       ├── api/             # API 请求封装
+│       └── router/          # 路由配置（用户/管理员双端路由守卫）
+── backend/                 # FastAPI 后端
+│   └── app/
+│       ├── api/routes/      # 22 个 API 路由模块
+│       ├── services/        # Agent / RAG / 工具 / Prompt / 记忆 / 安全等服务
+│       ├── core/            # 配置 / 安全 / 日志 / 异常处理
+│       ├── db/              # ORM 模型（用户 / 会话 / 消息 / 文档 / 分块 / 评测等）
+│       ├── tasks/           # Celery 异步任务
+│       ├── monitoring/      # Prometheus 指标中间件
+│       └── tests/           # 测试脚本
+├── knowledge_base/          # 内置知识库（金融文档）
 ├── db/                      # 数据库初始化 & 迁移脚本
 ├── nginx/                   # Nginx 反向代理配置
 ├── docs/                    # 架构 / RAG / 部署文档
@@ -112,7 +155,7 @@ WealthAgent/
 - Agent 自主决策：用户问题 → LLM 判断 → 工具选择 → 工具执行 → 结果整合
 - RAG 知识库检索 + 来源标注
 
-### 6 个金融工具
+### 7 个内置金融工具
 
 | 工具 | 功能 | 数据来源 |
 |------|------|----------|
@@ -122,16 +165,20 @@ WealthAgent/
 | `risk_analysis` | 个人风险承受评测 | 算法模型 |
 | `portfolio_analysis` | 资产配置分析 | 算法模型 |
 | `calculate_return` | 复利收益计算 | 数学公式 |
+| `query_financial_data` | 用户财务数据查询 | PostgreSQL |
 
-> 所有工具返回均包含 `source: "simulation"` 和 `disclaimer`，明确标注模拟数据。
+> 所有工具返回均包含 `source` 和 `disclaimer`，明确标注数据来源。
+
+### 用户自定义工具
+- 支持用户创建自定义工具（Webhook 类型）
+- 工具启用/禁用、参数配置
+- 与内置工具统一调度
 
 ### 知识库管理
-- 支持 PDF / Markdown / TXT 上传
+- 支持 PDF / Markdown / TXT / DOCX 上传
 - Celery 异步管线：解析 → 分块 → Embedding → 向量存储
 - 文档状态实时轮询
-
-### Agent 执行追踪
-- 完整执行链路记录：步骤类型、工具名称、输入输出、耗时、状态
+- 两阶段章节感知分块
 
 ### 自动评测
 - 四维评分：准确性、相关性、安全性、工具使用合理性
@@ -189,11 +236,10 @@ docker compose up -d postgres redis
 cd backend/tests
 python _test_agent_chat.py    # Agent 对话测试
 python _test_rag_chat.py      # RAG 检索测试
-python _test_agent_trace.py   # Trace 追踪测试
 
 # 数据库迁移
 cd scripts
-python _run_migrate.py
+python migrate.py
 ```
 
 ## Agent 执行流程
@@ -205,7 +251,7 @@ python _run_migrate.py
   ┌─────────────────────────┐
   │  Agent System Prompt     │
   │  分析需求 → 选择工具     │
-  └───────────┬─────────────┘
+  └────────────────────────┘
               │
               ▼
   ┌─────────────────────────┐
@@ -229,11 +275,10 @@ python _run_migrate.py
   └───────────┬─────────────┘
               │
               ▼
-  ┌─────────────────────────┐
+  ─────────────────────────┐
   │  SSE 流式输出             │
   │  + rag_sources           │
-  │  + trace 记录            │
-  └─────────────────────────┘
+  └─────────────────────────
 ```
 
 ## Interview Highlights
@@ -249,7 +294,7 @@ python _run_migrate.py
 - **Agent Loop**：用户输入 → LLM 判断 → 工具执行 → 结果整合的完整循环
 - **Tool Registry**：工具注册、Schema 生成、统一调用接口
 - **Prompt 管理**：System Prompt 版本化、模板管理
-- **Trace 记录**：每一步决策的输入输出、耗时、状态全量存储
+- **Tool Lifecycle**：工具启用/禁用、用户自定义工具管理
 
 ### Agent 执行流程
 
